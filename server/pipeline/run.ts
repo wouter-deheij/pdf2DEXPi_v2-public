@@ -9,7 +9,7 @@ import { hasMarked } from "./review.ts";
 import { correct } from "./correct.ts";
 import { catalogFromProject } from "./tabulate.ts";
 import type { PageImage } from "./locate.ts";
-import { closeOpenEnds, computeNets, applyGeometry, fitBubbles, fitSymbols, joinDrawnPipes, linkByNets, nozzleLabels, placeOrphans, tagsFromText } from "./vectorlayer.ts";
+import { closeOpenEnds, computeNets, applyGeometry, fitBubbles, fitSymbols, joinDrawnPipes, linkByNets, nozzleLabels, placeOrphans, tagsFromText, unreadFlags } from "./vectorlayer.ts";
 import { locate } from "./locate.ts";
 import { digitize } from "./digitize.ts";
 import { verify } from "./verify.ts";
@@ -187,6 +187,7 @@ export function startCorrection(project: string, notes: string, markedOnly = fal
 function vectorPass(ctx: RunContext, model: DrawingModel, pages: PageImage[]) {
   fitBubbles(ctx, model, pages);
   fitSymbols(ctx, model, pages);
+  unreadFlags(ctx, model, pages);
   tagsFromText(ctx, model, pages);
   const nets = computeNets(ctx, model, pages);
   if (!nets.size) return;

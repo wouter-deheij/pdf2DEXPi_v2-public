@@ -313,6 +313,101 @@ export function dropDuplicateRuns(model: DrawingModel): string[] {
   return gone;
 }
 
+// ---------------------------------------------------------------- unread flags
+
+interface FlagShape {
+  box: BBox;
+  /** straight part, height, depth of the point: what makes two flags the same */
+  dims: [number, number, number];
+  tip: Pt; // the point
+  tail: Pt; // middle of the other end
+}
+
+/** Off-page flags as drawn: two equal horizontal lines above each other, closed by a point at one end. */
+function flagShapes(vp: VectorPage, W: number): FlagShape[] {
+  const out: FlagShape[] = [];
+  const straight = vp.segs.filter((s) => !s.curve && !s.dash && !s.hop);
+  const horiz = straight
+    .filter((s) => Math.abs(s.a[1] - s.b[1]) < 1 && Math.abs(s.a[0] - s.b[0]) > 0.01 * W && Math.abs(s.a[0] - s.b[0]) < 0.1 * W)
+    .map((s) => ({ x0: Math.min(s.a[0], s.b[0]), x1: Math.max(s.a[0], s.b[0]), y: s.a[1] }))
+    .sort((p, q) => p.y - q.y);
+  const slant = straight.filter((s) => Math.abs(s.a[0] - s.b[0]) > 2 && Math.abs(s.a[1] - s.b[1]) > 2 && Math.abs(s.a[1] - s.b[1]) < 0.012 * W);
+  const near = (p: Pt, q: Pt) => Math.abs(p[0] - q[0]) <= 2 && Math.abs(p[1] - q[1]) <= 2;
+  const from = (p: Pt) => slant.flatMap((s) => (near(s.a, p) ? [s.b] : near(s.b, p) ? [s.a] : []));
+  for (const [k, t] of horiz.entries())
+    for (let j = k + 1; j < horiz.length && horiz[j].y - t.y <= 0.02 * W; j++) {
+      const b = horiz[j], h = b.y - t.y, L = t.x1 - t.x0;
+      if (h < 0.004 * W || L < 1.5 * h || Math.abs(t.x0 - b.x0) > 2 || Math.abs(t.x1 - b.x1) > 2) continue;
+      const mid = (t.y + b.y) / 2;
+      for (const dir of [1, -1]) {
+        const x = dir > 0 ? t.x1 : t.x0, back = dir > 0 ? t.x0 : t.x1;
+        const low = from([x, b.y]);
+        const tip = from([x, t.y]).find((q) => Math.abs(q[1] - mid) <= 2 && (q[0] - x) * dir > 0.2 * h && (q[0] - x) * dir < 1.2 * h && low.some((r) => near(r, q)));
+        if (!tip) continue;
+        // the other end may be rounded: how far its strokes reach
+        let end = back;
+        for (const s of vp.segs)
+          if ([s.a, s.b].every((q) => q[1] >= t.y - 2 && q[1] <= b.y + 2 && (back - q[0]) * dir >= -2 && (back - q[0]) * dir <= h)) for (const q of [s.a, s.b]) if ((end - q[0]) * dir > 0) end = q[0];
+        out.push({ box: [Math.min(tip[0], end), t.y, Math.max(tip[0], end), b.y].map(Math.round) as BBox, dims: [L, h, Math.abs(tip[0] - x)], tip, tail: [end, mid] });
+        break;
+      }
+    }
+  return out;
+}
+
+/**
+ * Off-page flags the reading missed. A sheet draws its flags all alike, so the ones that were read show
+ * what to look for: an outline of the very same shape and size with text in it, a pipe starting at its
+ * point or its other end, and no item there yet. The tag is the word printed like the tag of the read
+ * flag (DP010 like DP004), the description the words right above and below.
+ */
+export function unreadFlags(ctx: RunContext, model: DrawingModel, pages: { n: number; W: number; H: number }[]): string[] {
+  const v = loadVector(ctx, pages);
+  const notes: string[] = [];
+  const area = (b: BBox) => Math.max(0, b[2] - b[0]) * Math.max(0, b[3] - b[1]);
+  const shared = (a: BBox, b: BBox) => area([Math.max(a[0], b[0]), Math.max(a[1], b[1]), Math.min(a[2], b[2]), Math.min(a[3], b[3])]);
+  const cy = (b: BBox) => (b[1] + b[3]) / 2, cx = (b: BBox) => (b[0] + b[2]) / 2;
+  const look = (t: string) => t.replace(/[0-9]/g, "9").replace(/[A-Za-z]/g, "A");
+  for (const pg of pages) {
+    const vp = v.get(pg.n);
+    if (!vp || vp.kind !== "vector") continue;
+    const items = model.items.filter((i) => i.page === pg.n);
+    if (!items.some((i) => i.category === "off_page")) continue;
+    const shapes = flagShapes(vp, pg.W);
+    const read = shapes.flatMap((f) => {
+      const item = items.find((i) => i.category === "off_page" && shared(i.bbox, f.box) >= 0.6 * Math.max(area(i.bbox), area(f.box)));
+      return item ? [{ f, item }] : [];
+    });
+    for (const f of shapes) {
+      if (items.some((i) => shared(i.bbox, f.box) > 0.1 * Math.min(area(i.bbox), area(f.box)))) continue;
+      const like = read.filter((r) => r.f.dims.every((d, k) => Math.abs(d - f.dims[k]) <= Math.max(2, 0.03 * d))).sort((a, b) => Math.abs(cy(a.f.box) - cy(f.box)) - Math.abs(cy(b.f.box) - cy(f.box)));
+      if (!like.length) continue;
+      const h = f.dims[1];
+      const inside = vp.words.filter((w) => cx(w.box) > f.box[0] && cx(w.box) < f.box[2] && cy(w.box) > f.box[1] && cy(w.box) < f.box[3]).sort((a, b) => a.box[0] - b.box[0]);
+      if (!inside.length) continue;
+      const piped = [f.tip, f.tail].some((e) => {
+        const out = e[0] >= cx(f.box) ? 1 : -1;
+        return vp.segs.some((s) => !s.curve && !s.dash && Math.abs(s.a[1] - s.b[1]) < 0.05 * Math.abs(s.a[0] - s.b[0]) && [[s.a, s.b], [s.b, s.a]].some(([p, q]) => Math.abs(p[0] - e[0]) <= 3 && Math.abs(p[1] - e[1]) <= h / 3 && (q[0] - p[0]) * out > 2 * h));
+      });
+      if (!piped) continue;
+      const looks = new Set(like.map((r) => r.item.tag).filter((t): t is string => Boolean(t)).map(look));
+      const tag = inside.find((w) => looks.has(look(w.text)))?.text ?? null;
+      const around = vp.words
+        .filter((w) => w.box[0] >= f.box[0] - h && w.box[2] <= f.box[2] + h && w.box[3] - w.box[1] <= h && ((w.box[1] >= f.box[3] - 2 && w.box[3] <= f.box[3] + 1.6 * h) || (w.box[3] <= f.box[1] + 2 && w.box[1] >= f.box[1] - 1.1 * h)))
+        .filter((w) => !items.some((i) => cx(w.box) > i.bbox[0] && cx(w.box) < i.bbox[2] && cy(w.box) > i.bbox[1] && cy(w.box) < i.bbox[3]))
+        .sort((a, b) => (Math.abs(cy(a.box) - cy(b.box)) > h / 4 ? cy(a.box) - cy(b.box) : a.box[0] - b.box[0]));
+      const base = !tag ? "OPC-flag" : /^\d/.test(tag) ? `OPC-${tag}` : tag;
+      let id = base;
+      for (let k = 2; model.items.some((i) => i.id === id); k++) id = `${base}_${k}`;
+      const item: Item = { id, page: pg.n, tag, category: "off_page", type: "off_page_connector", dexpi_class: null, description: [...around.map((w) => w.text), ...(tag ? inside.filter((w) => w.text !== tag).map((w) => `(${w.text})`) : inside.map((w) => w.text))].join(" ") || null, service: null, size: null, line_ref: null, actuator: null, loop: null, color: null, bbox: f.box, confidence: 0.7, sources: ["vector"], note: "not read by the model; added from the drawn flag" };
+      model.items.push(item);
+      items.push(item);
+      notes.push(`${id} at ${f.box.join(",")}${item.description ? ` "${item.description}"` : ""}`);
+    }
+  }
+  return notes;
+}
+
 // ---------------------------------------------------------------- valve symbols
 
 /**
@@ -869,7 +964,7 @@ export function joinDrawnPipes(model: DrawingModel, netsByPage: Map<number, Net[
   const pointedAt = new Set([...model.lines.flatMap((l) => [l.from, l.to]).filter((e) => e.kind === "line").map((e) => e.ref), ...model.signals.map((x) => x.target)]);
   model.lines = model.lines.filter((l) => {
     const nets = netsByPage.get(l.page);
-    if (!addedPipe(l) || !nets || l.from.kind === "line" || l.to.kind === "line" || pointedAt.has(l.id)) return true;
+    if (!addedPipe(l) || !nets || l.from.kind === "line" || l.to.kind === "line" || l.to.kind === "open" || pointedAt.has(l.id)) return true;
     if (nets.some((n) => !n.dash && [l.from.ref, l.to.ref].every((x) => n.touches.some((t) => t.item === x)))) return true;
     notes.push(`${l.id} taken back: no drawn pipe ${label(l.from.ref ?? "?")} – ${label(l.to.ref ?? "?")}`);
     return false;
@@ -980,6 +1075,19 @@ export function joinDrawnPipes(model: DrawingModel, netsByPage: Map<number, Net[
         rebuild();
       }
     }
+  }
+  // a flag on no run whose drawn pipe reaches no other symbol: a run of its own, to an open end
+  const used = new Set(model.lines.flatMap((l) => [l.from, l.to]).filter((e) => e.kind === "off_page").map((e) => e.ref));
+  for (const it of model.items) {
+    const nets = netsByPage.get(it.page);
+    if (!nets || it.category !== "off_page" || used.has(it.id) || notPipeEnd(it)) continue;
+    const pw = pipeWidth(nets);
+    const mine = nets.filter((n) => !n.dash && !n.framed && n.touches.some((t) => t.item === it.id));
+    const net = mine[0];
+    if (mine.length !== 1 || net.w < 0.7 * pw || net.attaches.length || !net.ends.length || net.touches.some((t) => t.item !== it.id) || !runsOut(net, net.touches[0].at)) continue;
+    const id = `L${it.page}-${String(++seq).padStart(3, "0")}`;
+    model.lines.push({ id, page: it.page, line_id: null, size: null, spec: null, service: null, from: { kind: "off_page", ref: it.id, after: null }, to: { kind: "open", ref: null, after: null }, components: [], insulation: null, confidence: 0.55 });
+    notes.push(`${id}: drawn pipe from ${label(it.id)} to an open end`);
   }
   return notes;
 }
