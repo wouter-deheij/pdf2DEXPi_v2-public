@@ -24,6 +24,39 @@ export interface PageRouter {
   onDrawn(pts: Pt[], within?: number): number;
   /** the same over the thin and the dashed lines only (signal and data lines), never over a pipe */
   signal?: PageRouter;
+  /** the same with the solid lines between instruments, over lines interrupted for something drawn across them */
+  wires?: PageRouter;
+  /** the drawn frame around a panel symbol (see panelFrame); signals to the panel end at its edge */
+  panels?: Map<string, PanelFrame>;
+}
+
+/** a panel's frame, with which of its two sides are drawn */
+export interface PanelFrame {
+  box: BBox;
+  left: boolean;
+  right: boolean;
+}
+
+/**
+ * The dashed frame a control panel is drawn as, around the box of its tag: the nearest dashed line
+ * above and below the box, ending together on both sides, with a drawn side at one end at least (a
+ * panel continued on another sheet is open at the other).
+ */
+export function panelFrame(nets: Net[], box: BBox, W: number): PanelFrame | null {
+  const tol = 0.002 * W;
+  const segs = nets.filter((n) => n.dash).flatMap((n) => n.path as [Pt, Pt][]);
+  const cx = (box[0] + box[2]) / 2;
+  const rows = segs
+    .filter(([a, b]) => Math.abs(a[1] - b[1]) < 2)
+    .map(([a, b]) => ({ y: (a[1] + b[1]) / 2, x0: Math.min(a[0], b[0]), x1: Math.max(a[0], b[0]) }))
+    .filter((r) => r.x1 - r.x0 >= Math.max(2 * (box[2] - box[0]), 0.03 * W) && r.x0 <= cx && r.x1 >= cx);
+  const top = rows.filter((r) => r.y <= box[1] + tol).sort((p, q) => q.y - p.y)[0];
+  const bottom = rows.filter((r) => r.y >= box[3] - tol).sort((p, q) => p.y - q.y)[0];
+  if (!top || !bottom || Math.abs(top.x0 - bottom.x0) > tol || Math.abs(top.x1 - bottom.x1) > tol) return null;
+  const side = (x: number) =>
+    segs.some(([a, b]) => Math.abs(a[0] - b[0]) < 2 && Math.abs(a[0] - x) <= tol && Math.min(a[1], b[1]) <= top.y + 2 * tol && Math.max(a[1], b[1]) >= bottom.y - 2 * tol);
+  const [left, right] = [side(top.x0), side(top.x1)];
+  return left || right ? { box: [top.x0, top.y, top.x1, bottom.y], left, right } : null;
 }
 
 class MinHeap {
@@ -82,8 +115,11 @@ function hitsBox(a: Pt, b: Pt, r: BBox) {
  * `apparatus`: boxes of equipment (vessels, pumps, packages). A drawn line through or along such a box
  * is its outline or internals, never where a pipe leaves it; for every other symbol a line running
  * through it or right along its edge may start a route.
+ * `interrupted`: a line may be broken off over a longer stretch for a pipe or a label drawn across it.
+ * Two loose ends in line that point at each other, at most `max` apart, are one line, unless one of
+ * `blocks` (symbols the line would end at) lies between them.
  */
-export function buildRouter(nets: Net[], boxes: BBox[], W: number, apparatus: BBox[] = []): PageRouter {
+export function buildRouter(nets: Net[], boxes: BBox[], W: number, apparatus: BBox[] = [], interrupted?: { max: number; blocks: BBox[] }): PageRouter {
   const solid = nets.filter((n) => !n.dash);
   const pieces: [Pt, Pt][] = solid.flatMap((n) => n.path as [Pt, Pt][]);
   const pieceNet: number[] = solid.flatMap((n, i) => n.path.map(() => i));
@@ -167,6 +203,21 @@ export function buildRouter(nets: Net[], boxes: BBox[], W: number, apparatus: BB
     }
     if (best >= 0 && !boxes.some((b) => hitsBox(from, nodes[best], b))) edge(k, best);
   }
+
+  if (interrupted)
+    for (const [k, u] of looseDir) {
+      if (adj[k].length > 1) continue; // continued across a short break already
+      const p = nodes[k];
+      let best = -1, bd = Infinity;
+      for (const m of nodesNear(p, interrupted.max)) {
+        const w = looseDir.get(m);
+        if (m === k || !w || adj[m].length > 1 || w[0] * u[0] + w[1] * u[1] > -0.99) continue;
+        const v: Pt = [nodes[m][0] - p[0], nodes[m][1] - p[1]];
+        const along = v[0] * u[0] + v[1] * u[1];
+        if (along > 0 && Math.abs(v[0] * u[1] - v[1] * u[0]) <= tol && along < bd) [best, bd] = [m, along];
+      }
+      if (best >= 0 && !interrupted.blocks.some((b) => hitsBox(p, nodes[best], b))) edge(k, best);
+    }
 
   // one net is one drawn line (the net builder joined its pieces with its own tolerances): where the
   // pieces of a net fall apart here, join them again, nearest nodes first

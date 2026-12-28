@@ -553,6 +553,22 @@ export function buildDiagram(model: DrawingModel, trace: DexpiTrace, routers?: M
   }
 
   // ---- 7. instrumentation
+  /** a signal between a control panel and another symbol: along the drawn line to the panel's frame, else the shortest way there */
+  const panelLine = (a: string, b: string): Pt[] | null => {
+    const [ia, ib] = [items.get(a), items.get(b)];
+    const R = ia && ib && ia.page === ib.page ? routers?.get(ia.page) : undefined;
+    const [fa, fb] = [R?.panels?.get(a), R?.panels?.get(b)];
+    if (!ia || !ib || !fa === !fb) return null;
+    const f = (fa ?? fb)!.box, o = (fa ? ib : ia).bbox;
+    const c: Pt = [(o[0] + o[2]) / 2, (o[1] + o[3]) / 2];
+    const e: Pt = [Math.max(f[0], Math.min(f[2], c[0])), Math.max(f[1], Math.min(f[3], c[1]))];
+    const near = Math.abs(e[0] - c[0]) + Math.abs(e[1] - c[1]);
+    const path = R!.signal?.route({ box: o }, { box: f }) ?? null;
+    if (path && path.length >= 2 && plen(path) <= 1.4 * near + 0.03 * (W / MM)) return path;
+    const from: Pt = e[1] < o[1] ? [c[0], o[1]] : e[1] > o[3] ? [c[0], o[3]] : [e[0] < c[0] ? o[0] : o[2], c[1]];
+    return e[0] === from[0] || e[1] === from[1] ? [from, e] : [from, [from[0], e[1]], e];
+  };
+  let panelDrawn = 0;
   for (const ins of trace.instruments) {
     const it = items.get(ins.id);
     const r = rect(it);
@@ -575,6 +591,15 @@ export function buildDiagram(model: DrawingModel, trace: DexpiTrace, routers?: M
       const dx = p[0] - c[0], dy = p[1] - c[1];
       return Math.abs(dx) >= Math.abs(dy) ? (dx > 0 ? "right" : "left") : dy > 0 ? "bottom" : "top";
     };
+    // a control panel: its frame as drawn, open where the panel goes on on another sheet
+    const panel = routers?.get(it.page)?.panels?.get(ins.id);
+    if (panel) {
+      const [x0, y0, x1, y1] = panel.box;
+      const line = (...pts: Pt[]) => stat({ t: "poly", pts: pts.map((q) => toMM(it.page, q)), stroke: { c: C_SIG, w: 0.18, dash: "Dash" } });
+      g.push(line([x0, y0], [x1, y0]), line([x0, y1], [x1, y1]));
+      if (panel.left) g.push(line([x0, y0], [x0, y1]));
+      if (panel.right) g.push(line([x1, y0], [x1, y1]));
+    }
     const sp = sensePos.get(ins.id);
     if (sp) {
       const port = portToward(sp.p);
@@ -610,6 +635,13 @@ export function buildDiagram(model: DrawingModel, trace: DexpiTrace, routers?: M
         g.push(rg(s.id, []));
         continue;
       }
+      // to or from a control panel: the line ends at the panel's drawn frame, not at its tag
+      const toEdge = panelLine(ins.id, s.target);
+      if (toEdge) {
+        panelDrawn++;
+        g.push(rg(s.id, [stat({ t: "poly", pts: toEdge.map((q) => toMM(it.page, q)), stroke: { c: C_SIG, w: 0.18, dash: "Dash" } })]));
+        continue;
+      }
       const tr = rect(items.get(s.target));
       if (!tr) continue;
       const tc = mid(tr);
@@ -620,7 +652,13 @@ export function buildDiagram(model: DrawingModel, trace: DexpiTrace, routers?: M
       const tp: Pt = back === "left" ? [tc[0] - tR, tc[1]] : back === "right" ? [tc[0] + tR, tc[1]] : back === "top" ? [tc[0], tc[1] - tR] : [tc[0], tc[1] + tR];
       // a signal the model saw but no drawn signal line was linked to: along the thin and dashed drawn lines (the rest as a knee)
       const ti = items.get(s.target)!, SR = routers?.get(it.page)?.signal;
-      const sr = SR && ti.page === it.page ? SR.route({ box: it.bbox }, { box: ti.bbox }) : null;
+      let sr = SR && ti.page === it.page ? SR.route({ box: it.bbox }, { box: ti.bbox }) : null;
+      // else along a solid line between instruments, also where it is broken off for something drawn across it; only a full route
+      const WR = routers?.get(it.page)?.wires;
+      if (!sr && WR && ti.page === it.page) {
+        const w = WR.route({ box: it.bbox }, { box: ti.bbox });
+        if (w && WR.why !== "partial") sr = w;
+      }
       const along = sr && sr.length >= 2 ? sr.map((q) => toMM(it.page, q)) : null;
       if (along) sigRouted++;
       g.push(rg(s.id, [stat({ t: "conn", src: `${ins.id}.${port}`, tgt: `${s.target}.${back}`, inner: along ?? knee(pp, tp), stroke: { c: C_SIG, w: 0.18, dash: "Dash" } })]));
@@ -635,7 +673,12 @@ export function buildDiagram(model: DrawingModel, trace: DexpiTrace, routers?: M
       const port = portToward(top);
       const pp = ports[port];
       const inner: Pt[] = Math.abs(pp[0] - top[0]) < GAP || Math.abs(pp[1] - top[1]) < GAP ? [] : port === "left" || port === "right" ? [[top[0], pp[1]]] : [[pp[0], top[1]]];
-      const drawn = sigEls(a.via);
+      let drawn = sigEls(a.via);
+      const toEdge = drawn ? null : panelLine(ins.id, a.valve);
+      if (toEdge) {
+        panelDrawn++;
+        drawn = [{ t: "poly", pts: toEdge.map((q) => toMM(it.page, q)), stroke: { c: C_SIG, w: 0.18, dash: "Dash" } }];
+      }
       g.push(rg(a.sl, drawn ? (drawn.length ? [stat(...drawn)] : []) : [stat({ t: "conn", src: `${ins.id}.${port}`, tgt: `${a.as}.act`, inner, stroke: { c: C_SIG, w: 0.18, dash: "Dash" } })]));
       groups.push(
         rg(a.as, [
@@ -651,7 +694,7 @@ export function buildDiagram(model: DrawingModel, trace: DexpiTrace, routers?: M
   const loose: El[] = [];
   for (const sl of sigLines.values()) if (!sigDrawn.has(sl.id)) loose.push(...(sigEls(sl.id) ?? []));
   if (loose.length) groups.push(stat(...loose));
-  if (routes.size || routers?.size) notes.push(`${routed} of ${pipesDrawn} pipes drawn along their PDF route (${partlyRouted} of them partly: the drawn line followed as far as it goes, the rest as a knee), ${teesDrawn} tees where the drawn branch meets its run;${jumps ? ` ${jumps} pipes across a jump arrow left undrawn, as in the PDF;` : ""}${longKnees ? ` ${longKnees} long unrouted pipes drawn only where the drawn line leaves their ends;` : ""}${longMl ? ` ${longMl} long made-up measuring lines drawn only where a drawn line leaves the bubble;` : ""} ${sigDrawn.size} drawn signal lines, ${sigRouted} signals along thin drawn lines.${kneeWhy.size ? ` Not routed: ${[...kneeWhy].map(([k, v]) => `${k} ${v}`).join(", ")}.` : ""}`);
+  if (routes.size || routers?.size) notes.push(`${routed} of ${pipesDrawn} pipes drawn along their PDF route (${partlyRouted} of them partly: the drawn line followed as far as it goes, the rest as a knee), ${teesDrawn} tees where the drawn branch meets its run;${jumps ? ` ${jumps} pipes across a jump arrow left undrawn, as in the PDF;` : ""}${longKnees ? ` ${longKnees} long unrouted pipes drawn only where the drawn line leaves their ends;` : ""}${longMl ? ` ${longMl} long made-up measuring lines drawn only where a drawn line leaves the bubble;` : ""} ${sigDrawn.size} drawn signal lines, ${sigRouted} signals along thin drawn lines.${panelDrawn ? ` ${panelDrawn} signals drawn to the frame of their control panel.` : ""}${kneeWhy.size ? ` Not routed: ${[...kneeWhy].map(([k, v]) => `${k} ${v}`).join(", ")}.` : ""}`);
 
   // ---- 8. frame and provenance
   const m = 3;

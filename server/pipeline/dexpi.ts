@@ -1,4 +1,4 @@
-import type { DrawingModel, Endpoint, Item, Line } from "../types.ts";
+import type { BBox, DrawingModel, Endpoint, Item, Line } from "../types.ts";
 import type { RunContext } from "./context.ts";
 import { esc } from "./xml.ts";
 import { safeId, splitInstrumentTag } from "./merge.ts";
@@ -12,8 +12,9 @@ import { DEXPI_EQUIPMENT, DEXPI_PIPING } from "./prompts.ts";
  */
 
 import { obj, comps, str, mls, ref, nn, render, enumRef, type Node } from "./xmlnode.ts";
-import { buildRouter, type PageRouter } from "./router.ts";
+import { buildRouter, panelFrame, type PageRouter } from "./router.ts";
 import { computeNets, pipeWidth } from "./vectorlayer.ts";
+import type { Net } from "./nets.ts";
 import { buildDiagram, diagramSvg, diagramXml, type DexpiTrace, type TraceElem, type TraceLine } from "./diagram.ts";
 
 // ---------- class mapping ----------
@@ -562,6 +563,11 @@ export function dexpi(ctx: RunContext) {
   return stats;
 }
 
+/** an instrument in a dashed frame with this many signals is a control panel */
+const PANEL_SIGNALS = 4;
+/** the longest stretch a signal line is broken off for something drawn across it, of the sheet width */
+const WIRE_GAP = 0.03;
+
 /** Routers over the drawn pipes of each vector page (none for a scan), for the drawing layer. */
 export function pageRouters(ctx: RunContext, model: DrawingModel): Map<number, PageRouter> {
   const out = new Map<number, PageRouter>();
@@ -574,6 +580,22 @@ export function pageRouters(ctx: RunContext, model: DrawingModel): Map<number, P
       const r = buildRouter(nets, boxes, pg.W, apparatus);
       const pw = pipeWidth(nets);
       r.signal = buildRouter(nets.filter((x) => x.dash || x.w < 0.7 * pw).map((x) => ({ ...x, dash: false })), boxes, pg.W, apparatus);
+      // solid lines that join instruments only (load cells to their bubbles), drawn as wide as a pipe
+      const cat = new Map(model.items.map((i) => [i.id, i.category]));
+      const wire = (x: Net) => !x.dash && x.touches.some((t) => cat.get(t.item) === "instrument") && x.touches.every((t) => cat.get(t.item) === "instrument" || cat.get(t.item) === "off_page");
+      const blocks = model.items.filter((i) => i.page === n && i.category !== "off_page").map((i) => i.bbox);
+      r.wires = buildRouter(nets.filter((x) => x.dash || x.w < 0.7 * pw || wire(x)).map((x) => ({ ...x, dash: false })), boxes, pg.W, apparatus, { max: WIRE_GAP * pg.W, blocks });
+      // a panel: an instrument that many signals meet at, alone in a dashed frame
+      const here = model.items.filter((i) => i.page === n);
+      r.panels = new Map();
+      for (const i of here) {
+        if (i.category !== "instrument" || model.signals.filter((s) => s.instrument === i.id || s.target === i.id).length < PANEL_SIGNALS) continue;
+        const f = panelFrame(nets, i.bbox, pg.W);
+        if (!f) continue;
+        const [x0, y0, x1, y1] = f.box;
+        const inFrame = ([a, b, c, d]: BBox) => (a + c) / 2 > x0 && (a + c) / 2 < x1 && (b + d) / 2 > y0 && (b + d) / 2 < y1;
+        if (!here.some((x) => x !== i && inFrame(x.bbox))) r.panels.set(i.id, f);
+      }
       out.set(n, r);
     }
   } catch (e) {
