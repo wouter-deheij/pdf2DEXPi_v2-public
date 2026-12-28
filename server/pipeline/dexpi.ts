@@ -294,7 +294,14 @@ function buildOnce(model: DrawingModel, project: string, origin: string, skipBra
     }
     const endSeq = endpoint(l.to, "to");
     if (endSeq) seq.push(endSeq);
-    if (seq.length < 2) {
+    // a drawn pipe from the first (last) symbol to an open end: a Pipe joined at that one side
+    const openAt = (side: "from" | "to") => {
+      const s = side === "from" ? seq[0] : seq[seq.length - 1];
+      const id = s?.kind === "comp" ? s.id : s?.kind === "end" && s.tr.kind === "opc" ? s.item : null;
+      return id ? model.open_pipes?.find((o) => o.line === l.id && o.side === side && o.item === id) : undefined;
+    };
+    const openFrom = openAt("from"), openTo = openAt("to");
+    if (seq.length < 2 && !openFrom && !openTo) {
       warnings.push(`${l.id}: fewer than two connectable points (both ends open, no components) — not written.`);
       unwritten.add(l.id);
       continue;
@@ -308,7 +315,7 @@ function buildOnce(model: DrawingModel, project: string, origin: string, skipBra
     let segN = 0;
     const out = (s: Seq) => (s.kind === "end" ? { item: s.item, node: s.node } : s.kind === "tee" ? { item: s.id, node: `${s.id}.n2` } : { item: s.id, node: `${s.id}.n2` });
     const inn = (s: Seq) => (s.kind === "end" ? { item: s.item, node: s.node } : { item: s.id, node: `${s.id}.n1` });
-    const flush = (endPoint: { item: string; node: string } | null) => {
+    const flush = (endPoint: { item: string; node: string } | null, final = false) => {
       segN++;
       const segId = `${sysId}.S${segN}`;
       if (segN === 1) lineFirstSeg.set(l.id, segId);
@@ -316,6 +323,14 @@ function buildOnce(model: DrawingModel, project: string, origin: string, skipBra
       const pipeTrace: TraceLine["segments"][number]["pipes"] = [];
       let prev = segStart;
       let pn = 0;
+      const open: NonNullable<TraceLine["segments"][number]["open"]> = [];
+      const leadIn = segN === 1 && openFrom && cur[0] ? openFrom : undefined;
+      const leadOut = final ? openTo : undefined;
+      if (leadIn) {
+        const target = inn(cur[0]);
+        open.push({ id: `${segId}.PF`, page: leadIn.page, path: leadIn.path });
+        pipes.push(obj("Plant/Piping.Pipe", `${segId}.PF`, nn([ref("TargetItem", target.item), ref("TargetNode", target.node)])));
+      }
       for (const s of cur) {
         if (prev) {
           const target = inn(s);
@@ -325,10 +340,15 @@ function buildOnce(model: DrawingModel, project: string, origin: string, skipBra
         prev = s.kind === "tee" ? null : out(s);
         if (s.kind === "comp") segOfItem.set(s.id, segId);
       }
-      segTrace.push({ id: segId, members: cur.map((s) => (s.kind === "end" ? s.item : s.id)), pipes: pipeTrace });
+      if (leadOut && endPoint) {
+        open.push({ id: `${segId}.PT`, page: leadOut.page, path: leadOut.path });
+        pipes.push(obj("Plant/Piping.Pipe", `${segId}.PT`, nn([ref("SourceItem", endPoint.item), ref("SourceNode", endPoint.node)])));
+      }
+      segTrace.push({ id: segId, members: cur.map((s) => (s.kind === "end" ? s.item : s.id)), pipes: pipeTrace, ...(open.length ? { open } : {}) });
       const items = cur.filter((s) => s.kind !== "end" || s.obj).map((s) => (s.kind === "end" ? s.obj! : s.obj));
-      const first = segStart ?? (cur[0] ? inn(cur[0]) : null);
-      const last = endPoint;
+      // a segment that runs on to an open end has no item there
+      const first = leadIn ? null : (segStart ?? (cur[0] ? inn(cur[0]) : null));
+      const last = leadOut ? null : endPoint;
       segments.push(
         obj("Plant/Piping.PipingNetworkSegment", segId, nn([
           comps("Connections", pipes),
@@ -358,7 +378,7 @@ function buildOnce(model: DrawingModel, project: string, origin: string, skipBra
       }
     }
     const lastS = seq[seq.length - 1];
-    flush(lastS.kind === "end" ? { item: lastS.item, node: lastS.node } : lastS.kind === "comp" ? { item: lastS.id, node: `${lastS.id}.n2` } : { item: lastS.id, node: `${lastS.id}.n2` });
+    flush(lastS.kind === "end" ? { item: lastS.item, node: lastS.node } : lastS.kind === "comp" ? { item: lastS.id, node: `${lastS.id}.n2` } : { item: lastS.id, node: `${lastS.id}.n2` }, true);
 
     trace.lines.push({ id: l.id, sys: sysId, label: l.line_id ?? l.id, service: l.service, elems: seq.map((s) => s.tr), segments: segTrace });
     systems.push(obj("Plant/Piping.PipingNetworkSystem", sysId, nn([
@@ -577,7 +597,7 @@ export function pageRouters(ctx: RunContext, model: DrawingModel): Map<number, P
       const pg = pages.find((x) => x.n === n)!;
       const boxes = model.items.filter((i) => i.page === n).map((i) => i.bbox);
       const apparatus = model.items.filter((i) => i.page === n && i.category === "equipment").map((i) => i.bbox);
-      const r = buildRouter(nets, boxes, pg.W, apparatus);
+      const r = buildRouter(nets, boxes, pg.W, apparatus, undefined, true);
       const pw = pipeWidth(nets);
       r.signal = buildRouter(nets.filter((x) => x.dash || x.w < 0.7 * pw).map((x) => ({ ...x, dash: false })), boxes, pg.W, apparatus);
       // solid lines that join instruments only (load cells to their bubbles), drawn as wide as a pipe

@@ -6,6 +6,7 @@ import type { RunContext } from "./context.ts";
 import { cropForModel, inside, toRegion, type Region } from "./images.ts";
 import type { PageImage } from "./locate.ts";
 import { normTag } from "./merge.ts";
+import { itemFinder, markSent, readDecisions, reviewId } from "./review.ts";
 import { AUDIT_SCHEMA, endpoint, systemPrompt } from "./prompts.ts";
 import { applyFinding, settle, type Finding } from "./verify.ts";
 
@@ -21,6 +22,10 @@ export interface Issue {
   text: string;
   items: string[];
   ambiguity?: Ambiguity;
+  /** the point the engineer marked for correction (review.json); these always get a look */
+  review?: string;
+  /** where to look when no item is involved */
+  box?: { page: number; b: BBox };
 }
 
 const readJSON = <T,>(file: string): T | undefined => {
@@ -33,16 +38,23 @@ const readJSON = <T,>(file: string): T | undefined => {
 
 const MIN_PX = 150, MAX_OVERLAY = 15, MAX_REGIONS = 10;
 
-/** The points a correction looks at, each tied to the items it is about. */
-export function correctionIssues(dir: string, model: DrawingModel, notes: string): { issues: Issue[]; unplaced: string[] } {
-  const ov = readJSON<{ vector: boolean; misses: { length: number; touches: string[] }[]; extras: { length: number; kind: string; id: string | null }[] }>(path.join(dir, "overlay.json"));
+/**
+ * The points a correction looks at, each tied to the items it is about. What the engineer checked in the
+ * app counts: points found right are left alone, marked ones always go along, with their remark.
+ * `markedOnly`: nothing but the marked ones.
+ */
+export function correctionIssues(dir: string, model: DrawingModel, notes: string, markedOnly = false): { issues: Issue[]; unplaced: string[] } {
+  const ov = readJSON<{ vector: boolean; misses: { page: number; bbox: BBox; length: number; touches: string[] }[]; extras: { page: number; bbox: BBox; length: number; kind: string; id: string | null }[] }>(path.join(dir, "overlay.json"));
   const items = new Map(model.items.map((i) => [i.id, i]));
   const lines = new Map(model.lines.map((l) => [l.id, l]));
-  const byTag = new Map<string, string[]>();
-  for (const i of model.items) {
-    const k = normTag(i.tag);
-    if (k) byTag.set(k, [...(byTag.get(k) ?? []), i.id]);
-  }
+  const find = itemFinder(model);
+  const decisions = readDecisions(dir);
+  /** the engineer's say on a point: skip it, or its remark to add */
+  const say = (id: string) => {
+    const d = decisions[id];
+    const fix = d?.status === "fix" && !d.sent;
+    return { skip: d?.status === "ok", fix, extra: fix ? { review: id } : {}, remark: fix && d.note.trim() ? ` The engineer who checked this says (most important): ${d.note.trim()}` : fix ? " The engineer who checked this says the reading is wrong here." : "" };
+  };
   const name = (id: string) => {
     const it = items.get(id);
     return !it ? id : it.tag ? `${it.tag} [${id}]` : `untagged ${it.type || it.category} [${id}]`;
@@ -53,47 +65,60 @@ export function correctionIssues(dir: string, model: DrawingModel, notes: string
 
   // open points: about an item (by id or tag) or a run
   for (const a of model.ambiguities) {
-    const ids = items.has(a.tag) ? [a.tag] : lines.has(a.tag) ? lineItems(lines.get(a.tag)!) : (byTag.get(normTag(a.tag) ?? "") ?? []);
-    // other tags or ids named in the text
-    const named = [...a.issue.matchAll(/[A-Za-z0-9][A-Za-z0-9_.\-/]*[0-9][A-Za-z0-9_.\-/]*/g)].flatMap((m) => (items.has(m[0]) ? [m[0]] : (byTag.get(normTag(m[0]) ?? "") ?? [])));
-    const all = [...new Set([...ids, ...named])].slice(0, 8);
-    if (all.length) issues.push({ kind: "open_point", text: `${a.tag}: ${a.issue}`, items: all, ambiguity: a });
+    const s = say(reviewId.open(a));
+    if (s.skip) continue;
+    // the item or run itself, then other tags or ids named in the text
+    const at = s.fix ? find.printedAt(a.issue) : null;
+    const all = at ? [] : [...new Set([...find.about(a.tag), ...find.named(a.issue)])].slice(0, 8);
+    if (all.length || at) issues.push({ kind: "open_point", text: `${a.tag}: ${a.issue}${s.remark}`, items: all, ambiguity: a, ...s.extra, ...(at ? { box: at } : {}) });
     else unplaced.push(`${a.tag}: ${a.issue}`);
   }
   if (ov?.vector) {
     const seen = new Set<string>();
     let n = 0;
     for (const m of ov.misses) {
-      if (n >= MAX_OVERLAY || m.length < MIN_PX || !m.touches.length) continue;
+      const s = say(reviewId.missed(m));
+      if (s.skip || m.length < MIN_PX) continue;
       const key = [...m.touches].sort().join("|");
-      if (seen.has(key)) continue;
+      if (!s.fix) {
+        if (n >= MAX_OVERLAY || !m.touches.length || seen.has(key)) continue;
+        n++;
+      }
       seen.add(key);
-      n++;
       issues.push({
         kind: "missed",
-        text: `a drawn line ${m.touches.length === 1 ? `leaving ${name(m.touches[0])}` : `between ${m.touches.map(name).join(", ")}`} is not used by the earlier reading. It may be a pipe or signal line that was missed, or something that is neither (a shaft, a frame, a leader): check what it is before adding anything.`,
+        text: `a drawn line ${!m.touches.length ? "here" : m.touches.length === 1 ? `leaving ${name(m.touches[0])}` : `between ${m.touches.map(name).join(", ")}`} is not used by the earlier reading. It may be a pipe or signal line that was missed, or something that is neither (a shaft, a frame, a leader): check what it is before adding anything.${s.remark}`,
         items: m.touches.filter((t) => items.has(t)),
+        ...s.extra,
+        ...(m.touches.some((t) => items.has(t)) ? {} : { box: { page: m.page, b: m.bbox } }),
       });
     }
     n = 0;
     for (const e of ov.extras) {
-      if (n >= MAX_OVERLAY || e.length < MIN_PX || !e.id) continue;
+      if (e.length < MIN_PX || !e.id) continue;
+      const s = say(reviewId.invented(e));
       const base = e.id.split(".")[0];
-      if (seen.has(`x:${base}:${e.kind}`)) continue;
+      if (s.skip || (!s.fix && (n >= MAX_OVERLAY || seen.has(`x:${base}:${e.kind}`)))) continue;
       seen.add(`x:${base}:${e.kind}`);
       const l = lines.get(base);
       if (e.kind === "pipe" && l) {
         n++;
-        issues.push({ kind: "invented", text: `run ${l.id}${l.line_id ? ` (${l.line_id})` : ""}: part of its route is not on the drawing; check its end points and the order of its components.`, items: lineItems(l) });
+        issues.push({ kind: "invented", text: `run ${l.id}${l.line_id ? ` (${l.line_id})` : ""}: part of its route is not on the drawing; check its end points and the order of its components.${s.remark}`, items: lineItems(l), ...s.extra });
       } else if ((e.kind === "signal" || e.kind === "instrument") && items.has(base)) {
         n++;
-        issues.push({ kind: "invented", text: e.kind === "signal" ? `a signal from ${name(base)}: no line is drawn where it was placed; check what it connects to.` : `${name(base)}: its connection to the process is not drawn where it was placed; check where it taps the pipe or vessel.`, items: [base] });
-      }
+        issues.push({ kind: "invented", ...s.extra, text: (e.kind === "signal" ? `a signal from ${name(base)}: no line is drawn where it was placed; check what it connects to.` : `${name(base)}: its connection to the process is not drawn where it was placed; check where it taps the pipe or vessel.`) + s.remark, items: [base] });
+      } else if (s.fix) issues.push({ kind: "invented", text: `the earlier reading has a line here that is not on the drawing.${s.remark}`, items: [], box: { page: e.page, b: e.bbox }, ...s.extra });
     }
   }
+  // items the engineer marked on the drawing
+  for (const id of Object.keys(decisions)) {
+    const item = reviewId.itemOf(id), s = say(id);
+    if (item && s.fix && items.has(item)) issues.push({ kind: "note", text: `${name(item)}:${s.remark}`, items: [item], ...s.extra });
+  }
+  if (markedOnly) return { issues: issues.filter((i) => i.review), unplaced: [] };
   const nt = notes.trim();
   if (nt) {
-    const named = [...new Set([...nt.matchAll(/[A-Za-z0-9][A-Za-z0-9_.\-/]*[0-9][A-Za-z0-9_.\-/]*/g)].flatMap((m) => (items.has(m[0]) ? [m[0]] : (byTag.get(normTag(m[0]) ?? "") ?? []))))];
+    const named = [...new Set(find.named(nt))];
     if (named.length) issues.push({ kind: "note", text: `engineer's note: ${nt}`, items: named.slice(0, 10) });
   }
   return { issues, unplaced };
@@ -109,6 +134,7 @@ function areas(model: DrawingModel, pages: PageImage[], issues: Issue[]): { list
   const items = new Map(model.items.map((i) => [i.id, i]));
   const boxes: { page: number; b: BBox; issue: Issue }[] = [];
   for (const issue of issues) {
+    if (issue.box && !issue.items.length) boxes.push({ page: issue.box.page, b: issue.box.b, issue });
     const its = issue.items.map((id) => items.get(id)).filter((x): x is Item => Boolean(x));
     for (const page of new Set(its.map((i) => i.page))) {
       const on = its.filter((i) => i.page === page);
@@ -139,7 +165,9 @@ function areas(model: DrawingModel, pages: PageImage[], issues: Issue[]): { list
       if (!host.issues.includes(x.issue)) host.issues.push(x.issue);
     } else out.push({ page: x.page, b, issues: [x.issue] });
   }
-  out.sort((a, b) => b.issues.length - a.issues.length);
+  // regions the engineer marked first
+  const marked = (o: { issues: Issue[] }) => o.issues.filter((i) => i.review).length;
+  out.sort((a, b) => marked(b) - marked(a) || b.issues.length - a.issues.length);
   const keep = out.slice(0, MAX_REGIONS);
   const kept = new Set(keep.flatMap((o) => o.issues));
   return {
@@ -231,8 +259,8 @@ export interface CorrectionResult {
  * `judge` scores a model copy by how well its drawing lies on the PDF (null: cannot tell, e.g. a scan);
  * it may change the copy it gets. `model` is replaced by the corrected reading.
  */
-export async function correct(ctx: RunContext, model: DrawingModel, pages: PageImage[], notes: string, judge: (m: DrawingModel) => Promise<number | null>): Promise<CorrectionResult> {
-  const { issues, unplaced } = correctionIssues(ctx.dir, model, notes);
+export async function correct(ctx: RunContext, model: DrawingModel, pages: PageImage[], notes: string, judge: (m: DrawingModel) => Promise<number | null>, markedOnly = false): Promise<CorrectionResult> {
+  const { issues, unplaced } = correctionIssues(ctx.dir, model, notes, markedOnly);
   const { list, dropped } = areas(model, pages, issues);
   ctx.log("verify", `correction: ${issues.length} points in ${list.length} zoomed regions${dropped.length ? ` (${dropped.length} points beyond the ${MAX_REGIONS} regions left as they are)` : ""}${unplaced.length ? `; ${unplaced.length} open points not tied to an item stay open` : ""}`);
   const system = systemPrompt({ ...ctx.settings, guidance: undefined }, model.standard);
@@ -291,6 +319,7 @@ Rules:
   if (list.length && replies.every((x) => !x.reply)) throw new Error(`none of the ${list.length} regions could be looked at again`);
 
   await applyReplies(ctx, model, replies, judge, res);
+  markSent(ctx.dir, replies.filter((x) => x.reply).flatMap((x) => x.a.issues.map((i) => i.review)).filter((x): x is string => Boolean(x)), ctx.state.run_no ?? 0);
   return res;
 }
 

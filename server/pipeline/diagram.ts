@@ -37,7 +37,7 @@ export interface TraceLine {
   label: string;
   service: string | null;
   elems: TraceElem[];
-  segments: { id: string; members: string[]; pipes: { id: string; src: string; tgt: string }[] }[];
+  segments: { id: string; members: string[]; pipes: { id: string; src: string; tgt: string }[]; /** drawn pipes to an open end */ open?: { id: string; page: number; path: Pt[][] }[] }[];
 }
 export interface TraceInstrument {
   id: string;
@@ -209,7 +209,9 @@ export function buildDiagram(model: DrawingModel, trace: DexpiTrace, routers?: M
     return page === undefined ? null : { page, p: [q[0] / MM, (q[1] - pageOff.get(page)!) / MM] };
   };
   // exact routes from the PDF's vector geometry (vector layer), keyed by the two items they join
-  const routes = new Map((model.pipe_routes ?? []).map((r) => [[r.a, r.b].sort().join("|"), r]));
+  // (more than one when several pipes are drawn between them: each run takes the next)
+  const routes = new Map<string, NonNullable<DrawingModel["pipe_routes"]>>();
+  for (const r of model.pipe_routes ?? []) routes.set([r.a, r.b].sort().join("|"), [...(routes.get([r.a, r.b].sort().join("|")) ?? []), r]);
   const nodeItem = new Map<string, string>();
   for (const l of trace.lines)
     for (const e of l.elems) {
@@ -220,7 +222,8 @@ export function buildDiagram(model: DrawingModel, trace: DexpiTrace, routers?: M
   const routeInner = (src: string, tgt: string): Pt[] | null => {
     const a = nodeItem.get(src), b = nodeItem.get(tgt);
     if (!a || !b || a === b) return null;
-    const r = routes.get([a, b].sort().join("|"));
+    const rs = routes.get([a, b].sort().join("|"));
+    const r = rs && rs.length > 1 ? rs.shift() : rs?.[0];
     if (!r) return null;
     const pts = (r.a === a ? r.pts : [...r.pts].reverse()).map((q) => toMM(r.page, q));
     return pts.length >= 2 ? pts : null;
@@ -339,8 +342,11 @@ export function buildDiagram(model: DrawingModel, trace: DexpiTrace, routers?: M
       const R1 = one && routers?.get(one.page);
       if (p && one && ic && R1 && ic.page === one.page) {
         const rr = R1.route({ box: ic.bbox }, { box: one.bbox });
+        // a route that is part guess may stop well short of the neighbour, at another line's end: no tee there
+        const short = (q: Pt) => Math.hypot(Math.max(one.bbox[0] - q[0], 0, q[0] - one.bbox[2]), Math.max(one.bbox[1] - q[1], 0, q[1] - one.bbox[3]));
+        const arrives = rr && (R1.why !== "partial" || rr.some((q) => short(q) <= 0.01 * (W / MM)));
         const g = toPx(p);
-        if (rr && rr.length >= 2 && g && g.page === one.page) {
+        if (rr && arrives && rr.length >= 2 && g && g.page === one.page) {
           p = toMM(one.page, nearestOnPath(rr, g.p));
           teesDrawn++;
         }
@@ -538,6 +544,12 @@ export function buildDiagram(model: DrawingModel, trace: DexpiTrace, routers?: M
           }
         }
         g.push(rg(p.id, [stat({ t: "conn", src: `${p.src}.pos`, tgt: `${p.tgt}.pos`, inner: inner ?? knee(a, b), stroke: { c: C_LINE, w: 0.35 } })]));
+      }
+      // a pipe that ends in the open: the line as drawn
+      for (const o of s.open ?? []) {
+        pipesDrawn++;
+        routed++;
+        g.push(rg(o.id, o.path.filter((pl) => pl.length >= 2).map((pl) => stat({ t: "poly", pts: pl.map((q) => toMM(o.page, q)), stroke: { c: C_LINE, w: 0.35 } }))));
       }
       const groupsOut: G[] = [];
       if (si === 0) {

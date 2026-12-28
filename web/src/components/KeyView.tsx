@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type AnswerKey, type Score } from "../api";
 import type { KeyItem, KeyLink, KeyStatus } from "../../../server/pipeline/answerkey";
 import type { BBox, Category } from "../../../server/types";
+import ZoomCanvas, { PageImage, type ZoomHandle } from "./ZoomCanvas";
 
 const CATS: [Category, string][] = [
   ["equipment", "Apparatuur"],
@@ -32,12 +33,11 @@ export default function KeyView({ project }: { project: string }) {
   const [filter, setFilter] = useState<Filter>("all");
   const [q, setQ] = useState("");
   const [sel, setSel] = useState<string | null>(null);
-  const [zoom, setZoom] = useState(1.5);
   const [mode, setMode] = useState<"select" | "add" | "link">("select");
   const [linkKind, setLinkKind] = useState<KeyLink["kind"]>("measures");
   const [drag, setDrag] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
   const [score, setScore] = useState<Score | null>(null);
-  const scroller = useRef<HTMLDivElement>(null);
+  const canvas = useRef<ZoomHandle>(null);
   const svg = useRef<SVGSVGElement>(null);
   const timer = useRef<number | undefined>(undefined);
 
@@ -83,14 +83,9 @@ export default function KeyView({ project }: { project: string }) {
     (k: KeyItem) => {
       setSel(k.key);
       setPage(k.page);
-      const el = scroller.current;
-      if (!el) return;
-      requestAnimationFrame(() => {
-        const cw = el.scrollWidth, ch = el.scrollHeight;
-        el.scrollTo({ left: ((k.bbox[0] + k.bbox[2]) / 2 / W) * cw - el.clientWidth / 2, top: ((k.bbox[1] + k.bbox[3]) / 2 / H) * ch - el.clientHeight / 2, behavior: "smooth" });
-      });
+      requestAnimationFrame(() => requestAnimationFrame(() => canvas.current?.focus(k.bbox)));
     },
-    [W, H],
+    [],
   );
   const nextOpen = useCallback(() => {
     if (!key) return;
@@ -198,18 +193,13 @@ export default function KeyView({ project }: { project: string }) {
             {label}
           </label>
         ))}
-        <select value={filter} onChange={(e) => setFilter(e.target.value as Filter)} aria-label="Filter op status">
+        <select className="auto" value={filter} onChange={(e) => setFilter(e.target.value as Filter)} aria-label="Filter op status">
           <option value="all">Alle items</option>
           <option value="open">Nog te controleren</option>
           <option value="done">Gecontroleerd</option>
           <option value="rejected">Afgewezen</option>
         </select>
         <input className="search" placeholder="Zoek tag…" value={q} onChange={(e) => setQ(e.target.value)} />
-        <span className="row">
-          <button onClick={() => setZoom((z) => Math.max(1, z / 1.5))}>−</button>
-          <span className="small muted">{Math.round(zoom * 100)}%</span>
-          <button onClick={() => setZoom((z) => Math.min(8, z * 1.5))}>+</button>
-        </span>
       </div>
       <div className="toolbar row wrap">
         <div className="progress" title={`${checked} van ${total} items gecontroleerd`}>
@@ -237,9 +227,8 @@ export default function KeyView({ project }: { project: string }) {
       {score && <ScoreCard s={score} onClose={() => setScore(null)} />}
 
       <div className="drawing-body">
-        <div className="canvas-scroll" ref={scroller}>
-          <div className="canvas" style={{ width: `${zoom * 100}%`, aspectRatio: `${W} / ${H}` }}>
-            <img src={api.fileUrl(project, `pages/page-${p!.n}.preview.jpg`)} alt={`pagina ${p!.n}`} />
+        <ZoomCanvas ref={canvas} W={W} H={H} drag={mode !== "add"}>
+            <PageImage project={project} page={p!.n} />
             <svg ref={svg} viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" className={`mode-${mode}`} onMouseDown={onDown} onMouseMove={onMove} onMouseUp={onUp}>
               {visible.map((i) => (
                 <g key={i.key} className={`kbox st-${i.status} cat-${i.category} ${sel === i.key ? "sel" : ""}`} onClick={() => clickBox(i)}>
@@ -250,8 +239,7 @@ export default function KeyView({ project }: { project: string }) {
               ))}
               {drag && <rect className="drag" x={Math.min(drag.x0, drag.x1)} y={Math.min(drag.y0, drag.y1)} width={Math.abs(drag.x1 - drag.x0)} height={Math.abs(drag.y1 - drag.y0)} />}
             </svg>
-          </div>
-        </div>
+        </ZoomCanvas>
 
         <aside className="inspector">
           {item ? (

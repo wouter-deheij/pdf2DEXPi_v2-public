@@ -125,6 +125,15 @@ export interface PipeRoute {
   pts: [number, number][];
 }
 
+/** The drawn pipe from the last symbol of a run to its open end: it stops there, at no symbol. */
+export interface OpenPipe {
+  page: number;
+  line: string; // run id
+  side: "from" | "to";
+  item: string; // the symbol at the other end of this pipe
+  path: [number, number][][];
+}
+
 export interface TitleBlock {
   drawing_number: string | null;
   title: string | null;
@@ -172,6 +181,8 @@ export interface DrawingModel {
   /** vector layer (CAD PDFs only): drawn signal lines and exact pipe routes */
   signal_lines?: SignalLine[];
   pipe_routes?: PipeRoute[];
+  /** vector layer: the drawn pipes at open run ends */
+  open_pipes?: OpenPipe[];
 }
 
 export interface Answer {

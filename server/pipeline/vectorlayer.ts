@@ -1,10 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import sharp from "sharp";
-import type { BBox, DrawingModel, Endpoint, Item, Line, PipeRoute, SignalLine, SignalLineType } from "../types.ts";
+import type { BBox, DrawingModel, Endpoint, Item, Line, OpenPipe, PipeRoute, SignalLine, SignalLineType } from "../types.ts";
 import type { RunContext } from "./context.ts";
 import type { PageImage } from "./locate.ts";
 import { normTag, splitInstrumentTag } from "./merge.ts";
+import { zoneFrames } from "./notpipe.ts";
 import { buildNets, netPath, pipedNeighbours, type Net, type Pt } from "./nets.ts";
 import type { Token } from "./ocr.ts";
 import { extractVectorPage, type Seg, type VectorPage } from "./vector.ts";
@@ -610,7 +611,7 @@ export function computeNets(ctx: RunContext, model: DrawingModel, pages: PageIma
     const vp = v.get(p.n);
     if (!vp || vp.kind !== "vector") continue;
     const items = model.items.filter((i) => i.page === p.n && NET_CATS.has(i.category));
-    const nets = buildNets(vp, p.W, { items, ignore: titleBlockBox(model, p, vp) });
+    const nets = buildNets(vp, p.W, { items, ignore: titleBlockBox(model, p, vp), frames: zoneFrames(vp, p.W) });
     out.set(p.n, nets);
     ctx.writeJSON(`work/nets_p${p.n}.json`, nets.map(({ path: _p, ...n }) => n));
   }
@@ -806,6 +807,45 @@ export function closeOpenEnds(model: DrawingModel, netsByPage: Map<number, Net[]
   return notes;
 }
 
+/** two drawn pipes between the same two apparatus reach them at least this far apart, of the sheet width (a double line is one pipe) */
+const PIPES_APART = 0.01;
+
+/**
+ * Two apparatus joined by more than one drawn pipe (both sides of two heat exchangers), of which the
+ * runs hold fewer: the missing ones are added. Only nets that run from the one to the other and
+ * nowhere else, and that reach both of them well apart. Their own confidence keeps dropDuplicateRuns
+ * from taking them for a copy.
+ */
+function secondPipes(model: DrawingModel, netsByPage: Map<number, Net[]>, next: () => number): string[] {
+  const notes: string[] = [];
+  const byId = new Map(model.items.map((i) => [i.id, i]));
+  for (const [page, nets] of netsByPage) {
+    const W = model.pages.find((g) => g.n === page)?.px[0] ?? 5000;
+    const pw = pipeWidth(nets);
+    const pairs = new Map<string, Net[]>();
+    for (const n of nets) {
+      const ends = [...new Set(n.touches.map((t) => t.item))].sort();
+      if (n.dash || n.w < 0.7 * pw || n.ends.length || n.attaches.length || ends.length !== 2 || ends.some((x) => byId.get(x)?.category !== "equipment")) continue;
+      pairs.set(ends.join("|"), [...(pairs.get(ends.join("|")) ?? []), n]);
+    }
+    for (const [key, drawn] of pairs) {
+      const [a, b] = key.split("|");
+      const at = (n: Net, x: string) => n.touches.find((t) => t.item === x)!.at;
+      const apart = drawn.every((n, i) => drawn.slice(0, i).every((m) => [a, b].every((x) => Math.hypot(at(n, x)[0] - at(m, x)[0], at(n, x)[1] - at(m, x)[1]) >= PIPES_APART * W)));
+      if (drawn.length < 2 || !apart) continue;
+      const have = model.lines.filter((l) => !l.components.length && l.from.kind === "equipment" && l.to.kind === "equipment" && [l.from.ref, l.to.ref].sort().join("|") === key).length;
+      if (!have) continue; // no pipe between them yet: joinDrawnPipes adds the first
+      for (let k = have; k < drawn.length; k++) {
+        const id = `L${page}-${String(next()).padStart(3, "0")}`;
+        const ep = (ref: string): Endpoint => ({ kind: "equipment", ref, after: null });
+        model.lines.push({ id, page, line_id: null, size: null, spec: null, service: null, from: ep(a), to: ep(b), components: [], insulation: null, confidence: 0.5 });
+        notes.push(`${id}: second drawn pipe ${byId.get(a)?.tag ?? a} – ${byId.get(b)?.tag ?? b}`);
+      }
+    }
+  }
+  return notes;
+}
+
 /**
  * Drawn pipes the runs leave out. Each solid net is one piece of drawn pipe (cut at every symbol), so
  * all apparatus, valves, components and off-page connectors it reaches are joined on the drawing. When
@@ -824,6 +864,17 @@ export function joinDrawnPipes(model: DrawingModel, netsByPage: Map<number, Net[
   const pipeCat = (c?: string) => c === "equipment" || c === "off_page" || c === "valve" || c === "piping_component";
   const label = (id: string) => byId.get(id)?.tag ?? id;
   let seq = Math.max(0, ...model.lines.map((l) => Number(/-(\d+)$/.exec(l.id)?.[1] ?? 0)));
+  // a pipe added here in an earlier run between two symbols that no drawn line joins (any more: it
+  // turned out to be a frame, say) was never traced by anyone: take it back, unless something hangs on it
+  const pointedAt = new Set([...model.lines.flatMap((l) => [l.from, l.to]).filter((e) => e.kind === "line").map((e) => e.ref), ...model.signals.map((x) => x.target)]);
+  model.lines = model.lines.filter((l) => {
+    const nets = netsByPage.get(l.page);
+    if (!addedPipe(l) || !nets || l.from.kind === "line" || l.to.kind === "line" || pointedAt.has(l.id)) return true;
+    if (nets.some((n) => !n.dash && [l.from.ref, l.to.ref].every((x) => n.touches.some((t) => t.item === x)))) return true;
+    notes.push(`${l.id} taken back: no drawn pipe ${label(l.from.ref ?? "?")} – ${label(l.to.ref ?? "?")}`);
+    return false;
+  });
+  notes.push(...secondPipes(model, netsByPage, () => ++seq));
   for (const [page, nets] of netsByPage) {
     // the model's joins between items on this page
     const edges = new Set<string>();
@@ -859,7 +910,7 @@ export function joinDrawnPipes(model: DrawingModel, netsByPage: Map<number, Net[
     };
     rebuild();
     for (const net of nets) {
-      if (net.dash) continue;
+      if (net.dash || net.framed) continue; // hung on a frame: which lines belong together is unsure
       const ends = [...new Set(net.touches.map((t) => t.item))].filter((id) => pipeCat(byId.get(id)?.category) && !notPipeEnd(byId.get(id)) && byId.get(id)?.page === page);
       if (ends.length < 2 || ends.length > maxEnds) continue;
       // groups the model already joins (within this net's items)
@@ -1229,25 +1280,81 @@ export function buildSignalLines(model: DrawingModel, netsByPage: Map<number, Ne
 export function pipeRoutes(model: DrawingModel, netsByPage: Map<number, Net[]>): PipeRoute[] {
   const out: PipeRoute[] = [];
   const seen = new Set<string>();
+  const used = new Set<string>(); // nets drawn already
   for (const l of model.lines) {
     const nets = netsByPage.get(l.page);
     if (!nets) continue;
     const adj = pipedNeighbours(nets);
     const byNet = new Map(nets.map((n) => [n.id, n]));
+    const pw = pipeWidth(nets);
     const seq = [l.from.kind !== "line" ? l.from.ref : null, ...l.components, l.to.kind !== "line" ? l.to.ref : null].filter((x): x is string => Boolean(x));
     for (let k = 1; k < seq.length; k++) {
       const a = seq[k - 1], b = seq[k];
       const key = [a, b].sort().join("|");
-      if (seen.has(key)) continue;
-      const net = byNet.get(adj.get(a)?.get(b) ?? "");
+      let net = byNet.get(adj.get(a)?.get(b) ?? "");
+      // a second run between the same two: along the other pipe drawn between them
+      if (seen.has(key)) net = nets.find((n) => !n.dash && !used.has(n.id) && n.w >= 0.7 * pw && !n.ends.length && !n.attaches.length && n.touches.length === 2 && [a, b].every((x) => n.touches.some((t) => t.item === x)));
       if (!net) continue;
       const ta = net.touches.find((t) => t.item === a)!, tb = net.touches.find((t) => t.item === b)!;
       const pts = netPath(net, ta.at, tb.at);
       if (!pts || pts.length < 2) continue;
       seen.add(key);
+      used.add(net.id);
       out.push({ page: l.page, a, b, pts });
     }
   }
+  return out;
+}
+
+/** at least this share of a net lies on the way from its symbol to its loose end: a pipe, not a closed sign */
+const OPEN_ALONG = 0.8;
+
+/** Does the net run from `start` to a loose end, with (nearly) all of it on the way? */
+const runsOut = (net: Net, start: Pt) =>
+  Math.max(...net.ends.map((e) => {
+    const p = netPath(net, start, e);
+    return p ? p.slice(1).reduce((s, q, k) => s + Math.hypot(q[0] - p[k][0], q[1] - p[k][1]), 0) : 0;
+  })) >= OPEN_ALONG * net.len;
+
+/**
+ * The drawn pipe at each open run end: from the run's last symbol a pipe that reaches no other symbol
+ * or line and just stops (a building drain to a sump, a supply to "Steam"). Only where the drawing
+ * leaves one answer: one such net at that symbol, and one open end there to give it to.
+ */
+export function openPipes(model: DrawingModel, netsByPage: Map<number, Net[]>): OpenPipe[] {
+  const out: OpenPipe[] = [];
+  const cat = new Map(model.items.map((i) => [i.id, i.category]));
+  const found = new Map<string, Omit<OpenPipe, "path">[]>();
+  for (const l of model.lines)
+    for (const side of ["from", "to"] as const) {
+      if (l[side].kind !== "open") continue;
+      const other = l[side === "from" ? "to" : "from"];
+      const item = (side === "from" ? l.components[0] : l.components[l.components.length - 1]) ?? (other.kind === "off_page" ? other.ref : null);
+      if (item && cat.get(item) !== "equipment") found.set(item, [...(found.get(item) ?? []), { page: l.page, line: l.id, side, item }]);
+    }
+  for (const [item, ends] of found) {
+    if (ends.length !== 1) continue;
+    const nets = netsByPage.get(ends[0].page);
+    if (!nets) continue;
+    const pw = pipeWidth(nets);
+    const free = nets.filter((n) => !n.dash && n.w >= 0.7 * pw && !n.attaches.length && n.ends.length > 0 && n.touches.length > 0 && n.touches.every((t) => t.item === item));
+    if (free.length !== 1) continue;
+    const net = free[0];
+    if (runsOut(net, net.touches[0].at)) out.push({ ...ends[0], path: net.path });
+  }
+  // a run ending at a tie-in flag: the flag marks a spot on the pipe (by a thin pointer), the pipe goes
+  // on past it to a loose end
+  const tieIn = (i?: Item) => i?.category === "off_page" && /tie[_ -]?in/i.test(`${i.type ?? ""} ${i.description ?? ""}`);
+  const byId = new Map(model.items.map((i) => [i.id, i]));
+  for (const l of model.lines)
+    for (const side of ["from", "to"] as const) {
+      const flag = l[side].ref;
+      const nets = netsByPage.get(l.page);
+      if (!nets || l[side].kind !== "off_page" || !flag || !tieIn(byId.get(flag))) continue;
+      const pw = pipeWidth(nets);
+      const on = nets.filter((n) => !n.dash && n.w >= 0.7 * pw && !n.touches.length && n.attaches.length === 1 && n.ends.length === 1 && nets.find((x) => x.id === n.attaches[0].net)?.touches.some((t) => t.item === flag));
+      if (on.length === 1 && runsOut(on[0], on[0].attaches[0].at)) out.push({ page: l.page, line: l.id, side, item: flag, path: on[0].path });
+    }
   return out;
 }
 
@@ -1445,11 +1552,13 @@ export function applyGeometry(model: DrawingModel, netsByPage: Map<number, Net[]
   if (!netsByPage.size) {
     delete model.signal_lines;
     delete model.pipe_routes;
+    delete model.open_pipes;
     for (const s of model.signals) delete s.at;
     return { signalLines: 0, routes: 0, carried: 0, taps: 0 };
   }
   model.signal_lines = buildSignalLines(model, netsByPage);
   model.pipe_routes = pipeRoutes(model, netsByPage);
+  model.open_pipes = openPipes(model, netsByPage);
   const taps = tapPoints(model, netsByPage);
   return { signalLines: model.signal_lines.length, routes: model.pipe_routes.length, carried: model.signals.filter((s) => s.via).length, taps };
 }

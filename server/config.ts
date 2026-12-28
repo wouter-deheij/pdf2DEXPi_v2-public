@@ -8,6 +8,8 @@ export const INPUT_DIR = path.join(ROOT, "input");
 export const OUTPUT_DIR = path.join(ROOT, "output");
 export const CATALOG_DB = path.join(OUTPUT_DIR, "_catalog.sqlite");
 export const PORT = Number(process.env.PID_SERVER_PORT ?? 5175);
+/** This machine only: the server has no login, shows client drawings and starts paid runs. */
+export const HOST = "127.0.0.1";
 
 /** Model used for every vision call. Override with PID_MODEL. */
 export const MODEL = process.env.PID_MODEL ?? "claude-opus-5-5";

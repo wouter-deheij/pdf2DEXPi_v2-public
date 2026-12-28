@@ -3,11 +3,12 @@ import path from "node:path";
 import express from "express";
 import multer from "multer";
 import { DatabaseSync } from "node:sqlite";
-import { INPUT_DIR, MODEL, OUTPUT_DIR, PORT, ROOT } from "./config.ts";
+import { HOST, INPUT_DIR, MODEL, OUTPUT_DIR, PORT, ROOT } from "./config.ts";
 import { DEFAULT_SETTINGS, type DrawingModel, type ProjectSummary, type RunSettings, type RunState } from "./types.ts";
 import { draftKey, readKey, scoreModel, writeKey, type AnswerKey } from "./pipeline/answerkey.ts";
 import { activeRuns, projectName, startCorrection, startRun } from "./pipeline/run.ts";
 import { correctionIssues } from "./pipeline/correct.ts";
+import { decide, reviewPoints } from "./pipeline/review.ts";
 import { RUNS_DIR, activateRun, listRuns, rerunGuidance } from "./pipeline/runs.ts";
 import { catalogFromProject } from "./pipeline/tabulate.ts";
 
@@ -15,6 +16,13 @@ fs.mkdirSync(INPUT_DIR, { recursive: true });
 fs.mkdirSync(OUTPUT_DIR, { recursive: true });
 
 const app = express();
+/** Only pages of this app itself: not another website, nor another host name that points at this machine. */
+const LOCAL = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i;
+app.use((req, res, next) => {
+  const origin = req.headers.origin;
+  if (!LOCAL.test(req.headers.host ?? "") || (origin !== undefined && !LOCAL.test(origin.replace(/^https?:\/\//, "")))) return void res.status(403).json({ error: "only reachable from this computer" });
+  next();
+});
 app.use(express.json({ limit: "20mb" }));
 
 const readJSON = <T,>(file: string): T | undefined => {
@@ -124,6 +132,21 @@ app.post("/api/projects/:p/rerun", (req, res) => {
     res.status(409).json({ error: (e as Error).message });
   }
 });
+/** What there is to check on the drawing (open points, overlay deviations, own remarks) and what was decided. */
+app.get("/api/projects/:p/review", (req, res) => {
+  const dir = projectDir(req.params.p);
+  const model = readJSON<DrawingModel>(path.join(dir, "drawing.model.json"));
+  if (!model) return void res.json({ points: [], decisions: {} });
+  res.json(reviewPoints(dir, model));
+});
+app.put("/api/projects/:p/review", (req, res) => {
+  const dir = projectDir(req.params.p);
+  const { id, status, note } = (req.body ?? {}) as { id?: unknown; status?: unknown; note?: unknown };
+  if (typeof id !== "string" || !id || !(status === null || status === "ok" || status === "fix")) return void res.status(400).json({ error: "id and status (ok, fix or null) are needed" });
+  if (activeRuns.has(path.basename(req.params.p))) return void res.status(409).json({ error: "a run is in progress" });
+  if (!fs.existsSync(path.join(dir, "drawing.model.json"))) return void res.status(404).json({ error: "nothing to check yet" });
+  res.json({ decisions: decide(dir, id, status, typeof note === "string" ? note : "") });
+});
 /** The points a correction of the active run would look at again. */
 app.post("/api/projects/:p/correct/preview", (req, res) => {
   const dir = projectDir(req.params.p);
@@ -136,7 +159,7 @@ app.post("/api/projects/:p/correct/preview", (req, res) => {
 app.post("/api/projects/:p/correct", (req, res) => {
   const p = path.basename(req.params.p);
   try {
-    startCorrection(p, String(req.body?.notes ?? ""));
+    startCorrection(p, String(req.body?.notes ?? ""), req.body?.marked_only === true);
     res.json({ project: p });
   } catch (e) {
     res.status(409).json({ error: (e as Error).message });
@@ -287,4 +310,4 @@ function markInterruptedRuns() {
 }
 markInterruptedRuns();
 
-app.listen(PORT, () => console.log(`P&ID → DEXPI server on http://localhost:${PORT} (model ${MODEL})`));
+app.listen(PORT, HOST, () => console.log(`P&ID → DEXPI server on http://localhost:${PORT} (model ${MODEL})`));

@@ -5,6 +5,7 @@ import { MODEL, OUTPUT_DIR } from "../config.ts";
 import { STAGES, type RunSettings, type RunState, type StageId } from "../types.ts";
 import { RunContext } from "./context.ts";
 import { activateRun, archiveActive, clearActive, nextRunNo } from "./runs.ts";
+import { hasMarked } from "./review.ts";
 import { correct } from "./correct.ts";
 import { catalogFromProject } from "./tabulate.ts";
 import type { PageImage } from "./locate.ts";
@@ -140,7 +141,8 @@ function standing(dir: string) {
  * when its drawing lies on the PDF at least as well and it has no more open points; otherwise the run
  * it started from stays active and the correction is kept beside it.
  */
-export function startCorrection(project: string, notes: string) {
+export function startCorrection(project: string, notes: string, markedOnly = false) {
+  if (markedOnly && !hasMarked(path.join(OUTPUT_DIR, project))) throw new Error("No point is marked for correction.");
   if (activeRuns.has(project)) throw new Error(`Project ${project} is already running`);
   const dir = path.join(OUTPUT_DIR, project);
   const prev = readJSON<RunState>(path.join(dir, "run.json"));
@@ -165,7 +167,7 @@ export function startCorrection(project: string, notes: string) {
   const ctx = new RunContext(dir, settings, state);
   activeRuns.set(project, ctx);
   ctx.persist();
-  const done = executeCorrection(ctx, base, before, notes).finally(() => {
+  const done = executeCorrection(ctx, base, before, notes, markedOnly).finally(() => {
     activeRuns.delete(project);
     try {
       archiveActive(dir);
@@ -208,7 +210,7 @@ export async function judge(ctx: RunContext, model: DrawingModel, pages: PageIma
   return o.vector && o.precision !== null && o.pipeRecall !== null ? (o.precision + o.pipeRecall) / 2 : null;
 }
 
-async function executeCorrection(ctx: RunContext, base: number, before: { fit: number | null; open: number | null }, notes: string) {
+async function executeCorrection(ctx: RunContext, base: number, before: { fit: number | null; open: number | null }, notes: string, markedOnly: boolean) {
   const model = JSON.parse(fs.readFileSync(ctx.path("drawing.model.json"), "utf8")) as DrawingModel;
   const pages: PageImage[] = model.pages.map((pg) => ({ n: pg.n, file: ctx.path(pg.image), rel: pg.image, W: pg.px[0], H: pg.px[1] }));
   ctx.bag.model = model;
@@ -222,7 +224,7 @@ async function executeCorrection(ctx: RunContext, base: number, before: { fit: n
     [
       "verify",
       async () => {
-        const r = await correct(ctx, model, pages, notes, (m) => judge(ctx, m, pages));
+        const r = await correct(ctx, model, pages, notes, (m) => judge(ctx, m, pages), markedOnly);
         ctx.state.rerun!.overlay_points = r.points;
         stage("verify").note = `${r.points} points: ${r.resolved} resolved, ${r.wasRight} were right, ${r.open} open${r.rejected.length ? `; ${r.rejected.length} changes not kept (overlay worse)` : ""}`;
         ctx.log("verify", `correction: ${r.points} points → ${r.resolved} resolved, ${r.wasRight} were right, ${r.open} still open; ${r.findings} item corrections, ${r.runsChanged} runs changed${r.rejected.length ? `; ${r.rejected.length} not kept (overlay worse)` : ""}${r.notes.length ? `: ${r.notes.join("; ")}` : ""}`);

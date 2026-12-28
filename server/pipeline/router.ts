@@ -96,6 +96,8 @@ class MinHeap {
 
 /** a line stopping up to this many break lengths short of a symbol and pointing at it starts a route there */
 const ARROW_GAP = 2;
+/** the longest break a line may have for another line crossing it, of the sheet width */
+const CROSS_GAP = 0.03;
 const dist = (p: Pt, q: Pt) => Math.hypot(p[0] - q[0], p[1] - q[1]);
 function project(p: Pt, a: Pt, b: Pt): { q: Pt; t: number; d: number } {
   const dx = b[0] - a[0], dy = b[1] - a[1], L = dx * dx + dy * dy;
@@ -118,8 +120,10 @@ function hitsBox(a: Pt, b: Pt, r: BBox) {
  * `interrupted`: a line may be broken off over a longer stretch for a pipe or a label drawn across it.
  * Two loose ends in line that point at each other, at most `max` apart, are one line, unless one of
  * `blocks` (symbols the line would end at) lies between them.
+ * `arrows`: a line stopping just short of another and pointing at it is a branch on it (the arrowhead
+ * is the gap). For pipes only: signal lines stop at a pipe they have nothing to do with.
  */
-export function buildRouter(nets: Net[], boxes: BBox[], W: number, apparatus: BBox[] = [], interrupted?: { max: number; blocks: BBox[] }): PageRouter {
+export function buildRouter(nets: Net[], boxes: BBox[], W: number, apparatus: BBox[] = [], interrupted?: { max: number; blocks: BBox[] }, arrows = false): PageRouter {
   const solid = nets.filter((n) => !n.dash);
   const pieces: [Pt, Pt][] = solid.flatMap((n) => n.path as [Pt, Pt][]);
   const pieceNet: number[] = solid.flatMap((n, i) => n.path.map(() => i));
@@ -202,6 +206,61 @@ export function buildRouter(nets: Net[], boxes: BBox[], W: number, apparatus: BB
       if (d < bd) [best, bd] = [m, d];
     }
     if (best >= 0 && !boxes.some((b) => hitsBox(from, nodes[best], b))) edge(k, best);
+  }
+
+  // an arrowhead in a corner breaks the line a little longer: two loose ends, one pointing exactly at the other
+  for (const [k, u] of looseDir) {
+    if (adj[k].length > 1) continue;
+    const p = nodes[k];
+    let best = -1, bd = Infinity;
+    for (const m of nodesNear(p, ARROW_GAP * gapMax)) {
+      if (m === k || !looseDir.has(m) || adj[m].length > 1) continue;
+      const v: Pt = [nodes[m][0] - p[0], nodes[m][1] - p[1]];
+      const along = v[0] * u[0] + v[1] * u[1];
+      if (along > 0 && Math.abs(v[0] * u[1] - v[1] * u[0]) <= tol && along < bd) [best, bd] = [m, along];
+    }
+    if (best >= 0 && !boxes.some((b) => hitsBox(p, nodes[best], b))) edge(k, best);
+  }
+
+  // an arrowhead onto another line: a loose end pointing at a piece just ahead is a branch on it, unless
+  // the line goes on in line beyond (broken off for the line crossing it)
+  // (the other half of a broken line may have been taken for a dashed one)
+  const dashEnds: { p: Pt; w: Pt }[] = !arrows ? [] : (nets.filter((n) => n.dash).flatMap((n) => n.path) as [Pt, Pt][]).flatMap(([a, b]) => {
+    const L = dist(a, b) || 1, w: Pt = [(b[0] - a[0]) / L, (b[1] - a[1]) / L];
+    return [{ p: b, w }, { p: a, w: [-w[0], -w[1]] as Pt }];
+  });
+  if (arrows) for (const [k, u] of looseDir) {
+    if (adj[k].length > 1) continue;
+    const p = nodes[k];
+    const ahead = (q: Pt) => ({ along: (q[0] - p[0]) * u[0] + (q[1] - p[1]) * u[1], off: Math.abs((q[0] - p[0]) * u[1] - (q[1] - p[1]) * u[0]) });
+    const goesOn = (q: Pt, w?: Pt) => {
+      const a = ahead(q);
+      return !!w && w[0] * u[0] + w[1] * u[1] < -0.99 && a.along > 0 && a.along <= CROSS_GAP * W && a.off <= tol;
+    };
+    if (nodesNear(p, CROSS_GAP * W).some((m) => m !== k && goesOn(nodes[m], looseDir.get(m))) || dashEnds.some((e) => goesOn(e.p, e.w))) continue;
+    let best: { j: number; q: Pt; d: number } | null = null;
+    for (const j of segsNear(p, gapMax)) {
+      const [a, b] = pieces[j];
+      if (ends[j].includes(k)) continue;
+      const v: Pt = [b[0] - a[0], b[1] - a[1]], L = Math.hypot(v[0], v[1]), det = u[0] * v[1] - u[1] * v[0];
+      if (L < 2 * gapMax || Math.abs(det) < 0.7 * L) continue; // lettering, or running along it
+      const d = ((a[0] - p[0]) * v[1] - (a[1] - p[1]) * v[0]) / det;
+      const t = ((a[0] - p[0]) * u[1] - (a[1] - p[1]) * u[0]) / det;
+      if (d <= tol || d > gapMax || t < 0 || t > 1) continue;
+      if (!best || d < best.d) best = { j, q: [p[0] + d * u[0], p[1] + d * u[1]], d };
+    }
+    if (!best || boxes.some((b) => hitsBox(p, best!.q, b))) continue;
+    const [a] = pieces[best.j], tq = dist(best.q, a);
+    const along = [ends[best.j][0], ...splits[best.j], ends[best.j][1]].sort((x, y) => dist(nodes[x], a) - dist(nodes[y], a));
+    const lo = [...along].reverse().find((x) => dist(nodes[x], a) <= tq) ?? along[0], hi = along.find((x) => dist(nodes[x], a) > tq) ?? along[along.length - 1];
+    const at = nodeAt(best.q);
+    while (adj.length < nodes.length) adj.push([]);
+    if (!splits[best.j].includes(at) && !ends[best.j].includes(at)) {
+      splits[best.j].push(at);
+      edge(at, lo);
+      edge(at, hi);
+    }
+    edge(k, at);
   }
 
   if (interrupted)

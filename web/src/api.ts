@@ -2,7 +2,12 @@ import type { Answer, DrawingModel, Profile, ProjectSummary, RunSettings, RunSta
 
 import type { AnswerKey, Score } from "../../server/pipeline/answerkey";
 import type { RunInfo } from "../../server/pipeline/runs";
+import type { Decision, ReviewPoint } from "../../server/pipeline/review";
 export type { RunInfo };
+export interface Review {
+  points: ReviewPoint[];
+  decisions: Record<string, Decision>;
+}
 export type { Answer, AnswerKey, DrawingModel, Profile, ProjectSummary, RunSettings, RunState, Score };
 
 export interface Overlay {
@@ -57,8 +62,11 @@ export const api = {
     fetch(`/api/projects/${encodeURIComponent(p)}/correct/preview`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ notes }) }).then((r) =>
       j<{ points: { kind: string; text: string }[]; unplaced: string[] }>(r),
     ),
-  correct: (p: string, notes: string) =>
-    fetch(`/api/projects/${encodeURIComponent(p)}/correct`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ notes }) }).then((r) => j<{ project: string }>(r)),
+  review: (p: string) => fetch(`/api/projects/${encodeURIComponent(p)}/review`).then((r) => j<Review>(r)),
+  decide: (p: string, id: string, status: Decision["status"] | null, note: string) =>
+    fetch(`/api/projects/${encodeURIComponent(p)}/review`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id, status, note }) }).then((r) => j<Pick<Review, "decisions">>(r)),
+  correct: (p: string, notes: string, markedOnly = false) =>
+    fetch(`/api/projects/${encodeURIComponent(p)}/correct`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ notes, marked_only: markedOnly }) }).then((r) => j<{ project: string }>(r)),
   activateRun:(p: string, n: number) => fetch(`/api/projects/${encodeURIComponent(p)}/runs/${n}/activate`, { method: "POST" }).then((r) => j<{ ok: boolean }>(r)),
   key: (p: string) => fetch(`/api/keys/${encodeURIComponent(p)}`).then((r) => (r.status === 404 ? null : j<AnswerKey>(r))),
   draftKey: (p: string) => fetch(`/api/keys/${encodeURIComponent(p)}/draft`, { method: "POST" }).then((r) => j<AnswerKey>(r)),

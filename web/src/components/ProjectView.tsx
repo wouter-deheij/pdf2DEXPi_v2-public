@@ -2,20 +2,20 @@ import { useEffect, useState } from "react";
 import { api, type ProjectDetail, type RunState } from "../api";
 import { StatusDot } from "../App";
 import PipelineGraph from "./PipelineGraph";
-import DrawingView from "./DrawingView";
+import ReviewView from "./ReviewView";
 import TablesView from "./TablesView";
 import KeyView from "./KeyView";
-import OverlayView from "./OverlayView";
 import RunsView from "./RunsView";
 
-const TABS = ["Tekening", "Tabellen", "Open punten", "DEXPI", "Overlay", "Runs", "Sleutel", "Log", "Bestanden"] as const;
+const TABS = ["Controle", "Tabellen", "DEXPI", "Runs", "Sleutel", "Log", "Bestanden"] as const;
 type Tab = (typeof TABS)[number];
 
 export default function ProjectView({ project, onChange }: { project: string; onChange: () => void }) {
   const [d, setD] = useState<ProjectDetail | null>(null);
   const [live, setLive] = useState<RunState | null>(null);
-  const [tab, setTab] = useState<Tab>("Tekening");
+  const [tab, setTab] = useState<Tab>("Controle");
   const [err, setErr] = useState<string | null>(null);
+  const [open, setOpen] = useState<number | null>(null); // points still to check
 
   const load = () => api.project(project).then(setD).catch((e) => setErr(e.message));
   const [watch, setWatch] = useState(0); // a new run started here: follow its live stream
@@ -59,7 +59,7 @@ export default function ProjectView({ project, onChange }: { project: string; on
   const tb = d.model?.title_block;
 
   return (
-    <div className="project">
+    <div className={`project ${tab === "Controle" ? "fill" : ""}`}>
       <div className="row between wrap">
         <div>
           <h2 className="title">
@@ -85,64 +85,85 @@ export default function ProjectView({ project, onChange }: { project: string; on
         </div>
       </div>
 
-      {run && <PipelineGraph run={run} />}
       {run?.error && <div className="banner">{run.error}</div>}
+      {/* while it runs the steps are what matters; afterwards the drawing is */}
+      {run?.status === "running" && <PipelineGraph run={run} />}
+      <details className="run-details">
+        <summary>
+          <Sum n={a?.equipment_count} t="apparaten" />
+          <Sum n={a?.instrument_count} t="instrumenten" />
+          <Sum n={a?.valve_count} t="kleppen" />
+          <Sum n={a?.line_count} t="leidingen" />
+          {d.overlay?.vector && <Sum n={pct(d.overlay.precision)} t="op de PDF" />}
+          {run && <Sum n={`$${run.usage.cost_usd.toFixed(2)}`} t="kosten" />}
+          <span className="linklike">details</span>
+        </summary>
+        {run && run.status !== "running" && <PipelineGraph run={run} />}
+        <div className="cards">
+          <Stat label="Apparatuur" value={a?.equipment_count} />
+          <Stat label="Instrumenten" value={a?.instrument_count} />
+          <Stat label="Kleppen" value={a?.valve_count} />
+          <Stat label="Leidingen" value={a?.line_count} />
+          <Stat label="Op de PDF" value={d.overlay?.vector ? pct(d.overlay.precision) : undefined} sub={d.overlay?.vector ? `leiding gevolgd ${pct(d.overlay.pipeRecall)}` : undefined} />
+          <Stat label="Audit-score" value={a ? a.confidence.toFixed(2) : run?.score?.toFixed(2)} />
+          <Stat label="Kosten" value={run ? `$${run.usage.cost_usd.toFixed(2)}` : undefined} sub={run ? `${run.usage.calls} calls` : undefined} />
+        </div>
 
-      <div className="cards">
-        <Stat label="Apparatuur" value={a?.equipment_count} />
-        <Stat label="Instrumenten" value={a?.instrument_count} />
-        <Stat label="Kleppen" value={a?.valve_count} />
-        <Stat label="Leidingen" value={a?.line_count} />
-        <Stat label="Op de PDF" value={d.overlay?.vector ? pct(d.overlay.precision) : undefined} sub={d.overlay?.vector ? `leiding gevolgd ${pct(d.overlay.pipeRecall)}` : undefined} />
-        <Stat label="Audit-score" value={a ? a.confidence.toFixed(2) : run?.score?.toFixed(2)} />
-        <Stat label="Kosten" value={run ? `$${run.usage.cost_usd.toFixed(2)}` : undefined} sub={run ? `${run.usage.calls} calls` : undefined} />
-      </div>
-
-      {tb && (
-        <dl className="titleblock">
-          {(
-            [
-              ["Tekeningnummer", tb.drawing_number],
-              ["Revisie", tb.revision],
-              ["Blad", tb.sheet],
-              ["Unit", tb.unit],
-              ["Plant", tb.plant],
-              ["Projectnr.", tb.project_number],
-              ["Maker", tb.author],
-              ["Datum", tb.date],
-              ["Norm", d.model?.standard],
-            ] as const
-          ).map(([k, v]) => (
-            <div key={k}>
-              <dt>{k}</dt>
-              <dd className={v ? "" : "muted"}>{v ?? "—"}</dd>
-            </div>
-          ))}
-        </dl>
-      )}
+        {tb && (
+          <dl className="titleblock">
+            {(
+              [
+                ["Tekeningnummer", tb.drawing_number],
+                ["Revisie", tb.revision],
+                ["Blad", tb.sheet],
+                ["Unit", tb.unit],
+                ["Plant", tb.plant],
+                ["Projectnr.", tb.project_number],
+                ["Maker", tb.author],
+                ["Datum", tb.date],
+                ["Norm", d.model?.standard],
+              ] as const
+            ).map(([k, v]) => (
+              <div key={k}>
+                <dt>{k}</dt>
+                <dd className={v ? "" : "muted"}>{v ?? "—"}</dd>
+              </div>
+            ))}
+          </dl>
+        )}
+      </details>
 
       <nav className="tabs">
         {TABS.map((t) => (
           <button key={t} className={t === tab ? "active" : ""} onClick={() => setTab(t)}>
             {t}
-            {t === "Open punten" && a ? <span className="badge">{a.unresolved.length}</span> : null}
+            {t === "Controle" && open ? <span className="badge" title="Nog te controleren">{open}</span> : null}
             {t === "Runs" && d.runs.length > 1 ? <span className="badge">{d.runs.length}</span> : null}
           </button>
         ))}
       </nav>
 
       <section className="tabbody">
-        {tab === "Tekening" && (d.model ? <DrawingView project={project} model={d.model} /> : <p className="muted">Nog geen gelezen items.</p>)}
+        {tab === "Controle" &&
+          (d.model ? (
+            <ReviewView
+              project={project}
+              model={d.model}
+              overlay={d.overlay}
+              files={d.files}
+              version={`${run?.run_no ?? 1}-${d.files.find((f) => f.path === `${project}.dexpi.svg`)?.bytes ?? 0}-${run?.finished_at ?? ""}`}
+              running={run?.status === "running"}
+              onOpen={setOpen}
+              onStarted={() => {
+                load();
+                onChange();
+                setWatch((w) => w + 1);
+              }}
+            />
+          ) : (
+            <p className="muted">Nog geen gelezen items.</p>
+          ))}
         {tab === "Tabellen" && <TablesView project={project} ready={Boolean(d.files.find((f) => f.path.endsWith("pid.sqlite")))} />}
-        {tab === "Open punten" && (
-          <ul className="issues">
-            {(a?.unresolved ?? d.model?.ambiguities ?? []).map((u, k) => (
-              <li key={k}>
-                <strong>{u.tag}</strong> — {u.issue}
-              </li>
-            ))}
-          </ul>
-        )}
         {tab === "DEXPI" &&
           (d.dexpi ? (
             <div>
@@ -175,7 +196,6 @@ export default function ProjectView({ project, onChange }: { project: string; on
           ) : (
             <p className="muted">DEXPI nog niet gegenereerd.</p>
           ))}
-        {tab === "Overlay" && <OverlayView project={project} overlay={d.overlay} files={d.files} />}
         {tab === "Runs" && (
           <RunsView
             project={project}
@@ -216,6 +236,14 @@ export default function ProjectView({ project, onChange }: { project: string; on
 }
 
 const pct = (x: number | null | undefined) => (x === null || x === undefined ? "—" : `${(x * 100).toFixed(1)}%`);
+
+function Sum({ n, t }: { n: unknown; t: string }) {
+  return n === undefined || n === null ? null : (
+    <span>
+      <strong>{String(n)}</strong> {t}
+    </span>
+  );
+}
 
 function Stat({ label, value, sub }: { label: string; value: unknown; sub?: string }) {
   return (

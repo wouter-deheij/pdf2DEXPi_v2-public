@@ -4,13 +4,17 @@ import sharp from "sharp";
 import type { BBox, DrawingModel } from "../types.ts";
 import type { RunContext } from "./context.ts";
 import { computeNets, loadVector } from "./vectorlayer.ts";
+import { notPipeStrokes, strokeKey } from "./notpipe.ts";
+import type { Seg, VectorPage } from "./vector.ts";
 import { ROOT } from "../config.ts";
 
 /** per drawing: solid line widths that are no process lines (reference/overlay-legend.json) */
-function notPipeWidths(project: string): [number, number][] {
+function notPipeWidths(project: string, source: string): [number, number][] {
   try {
     const legend = JSON.parse(fs.readFileSync(path.join(ROOT, "reference", "overlay-legend.json"), "utf8"));
-    return (legend[project]?.notPipe ?? []).map((x: { w: [number, number] }) => x.w);
+    // the same PDF read again under another project name has the same legend
+    const entry = legend[project] ?? legend[path.parse(source).name];
+    return (entry?.notPipe ?? []).map((x: { w: [number, number] }) => x.w);
   } catch {
     return [];
   }
@@ -128,6 +132,82 @@ class SegGrid {
   }
 }
 
+/** Where the sheet is inked: shapes filled in their own line colour, and strokes over their width. */
+class Ink {
+  private shapes = new Map<string, Pt[][]>();
+  private strokes = new Map<string, Seg[]>();
+  private cell = 40;
+  constructor(vp: VectorPage) {
+    const add = <T>(m: Map<string, T[]>, t: T, pts: Pt[], r: number) => {
+      const lo = (k: 0 | 1) => Math.floor((Math.min(...pts.map((p) => p[k])) - r) / this.cell);
+      const hi = (k: 0 | 1) => Math.floor((Math.max(...pts.map((p) => p[k])) + r) / this.cell);
+      for (let x = lo(0); x <= hi(0); x++)
+        for (let y = lo(1); y <= hi(1); y++) {
+          const k = `${x},${y}`;
+          const l = m.get(k);
+          if (l) l.push(t);
+          else m.set(k, [t]);
+        }
+    };
+    for (const s of vp.solids) add(this.shapes, s, s, 1);
+    for (const s of vp.segs) if (!s.curve) add(this.strokes, s, [s.a, s.b], s.w / 2 + 1);
+  }
+  /** is p inked — by a filled shape, or by a stroke running in direction u? (a line crossing here is no ink between two lines) */
+  at(p: Pt, u: Pt): boolean {
+    const k = `${Math.floor(p[0] / this.cell)},${Math.floor(p[1] / this.cell)}`;
+    for (const s of this.strokes.get(k) ?? []) {
+      const dx = s.b[0] - s.a[0], dy = s.b[1] - s.a[1], L = Math.hypot(dx, dy);
+      if (Math.abs(dx * u[0] + dy * u[1]) < 0.9 * L) continue;
+      const t = Math.max(0, Math.min(1, ((p[0] - s.a[0]) * dx + (p[1] - s.a[1]) * dy) / (L * L)));
+      // half a pixel for the rounding of net paths
+      if (Math.hypot(s.a[0] + t * dx - p[0], s.a[1] + t * dy - p[1]) <= s.w / 2 + 0.75) return true;
+    }
+    for (const s of this.shapes.get(k) ?? []) {
+      let inside = false;
+      for (let i = 0, j = s.length - 1; i < s.length; j = i++)
+        if (s[i][1] > p[1] !== s[j][1] > p[1] && p[0] < ((s[j][0] - s[i][0]) * (p[1] - s[i][1])) / (s[j][1] - s[i][1]) + s[i][0]) inside = !inside;
+      if (inside) return true;
+    }
+    return false;
+  }
+}
+
+interface Sample { p: Pt; u: Pt; piece: number; on: boolean }
+
+/**
+ * A thick line is often drawn as several strokes side by side (the outline of a filled bar, or
+ * strokes that touch). It is one line: of the samples next to each other across it, with nothing but
+ * ink in between, one counts — a followed one if there is any. Two pipes close together have paper
+ * in between and both count. Returns the samples that count.
+ */
+function countOnce(all: Sample[], ink: Ink, step: number, maxW: number): Set<Sample> {
+  const kept = new Map<string, Sample[]>();
+  const out = new Set<Sample>();
+  const n = Math.ceil(maxW / 40);
+  for (const s of [...all.filter((x) => x.on), ...all.filter((x) => !x.on)]) {
+    const cx = Math.floor(s.p[0] / 40), cy = Math.floor(s.p[1] / 40);
+    const same = (q: Sample) => {
+      if (q.piece === s.piece || Math.abs(q.u[0] * s.u[0] + q.u[1] * s.u[1]) < 0.9) return false;
+      const d: Pt = [q.p[0] - s.p[0], q.p[1] - s.p[1]];
+      if (Math.abs(d[0] * s.u[0] + d[1] * s.u[1]) > 0.7 * step) return false; // further along, not beside
+      const L = Math.hypot(d[0], d[1]);
+      if (L > maxW) return false;
+      const m = Math.max(1, Math.ceil(L));
+      for (let k = 1; k < m; k++) if (!ink.at([s.p[0] + (d[0] * k) / m, s.p[1] + (d[1] * k) / m], s.u)) return false;
+      return true;
+    };
+    let dup = false;
+    for (let x = cx - n; x <= cx + n && !dup; x++) for (let y = cy - n; y <= cy + n && !dup; y++) dup = (kept.get(`${x},${y}`) ?? []).some(same);
+    if (dup) continue;
+    out.add(s);
+    const k = `${cx},${cy}`;
+    const l = kept.get(k);
+    if (l) l.push(s);
+    else kept.set(k, [s]);
+  }
+  return out;
+}
+
 const ratio = (a: number, b: number) => (b > 0 ? Math.round((a / b) * 1000) / 1000 : null);
 const bboxOf = (pts: Pt[]): BBox => [Math.min(...pts.map((p) => p[0])), Math.min(...pts.map((p) => p[1])), Math.max(...pts.map((p) => p[0])), Math.max(...pts.map((p) => p[1]))].map(Math.round) as BBox;
 
@@ -155,7 +235,13 @@ export function overlayScore(ctx: RunContext, model: DrawingModel, svg: string, 
     const inSymbol = (p: Pt) => boxes.some((b) => p[0] > b[0] + 1 && p[0] < b[2] - 1 && p[1] > b[1] + 1 && p[1] < b[3] - 1);
     // everything drawn on the sheet that is a stroke (not a bubble arc): what our lines may lie on
     const drawn = new SegGrid(40);
-    for (const s of vp.segs) if (!s.curve) drawn.add(s.a, s.b);
+    const notPipe = notPipeStrokes(vp, pg.W, boxes, px);
+    // a pipe of ours along a zone frame or an outline is as wrong as one across empty paper; a signal
+    // line may well follow one (a panel's frame is drawn as such)
+    const outlined = new SegGrid(40);
+    for (const s of vp.segs) if (!s.curve) (notPipe.has(s) ? outlined : drawn).add(s.a, s.b);
+    const outline = new Set([...notPipe].map((s) => strokeKey(s.a, s.b)));
+    const ink = new Ink(vp);
     // our lines
     const mine = new SegGrid(40);
     const pageLines = lines.filter((l) => l.page === pg.n);
@@ -174,7 +260,7 @@ export function overlayScore(ctx: RunContext, model: DrawingModel, svg: string, 
           state = null;
           continue;
         }
-        const on = drawn.near(p, tol);
+        const on = drawn.near(p, tol) || (l.kind !== "pipe" && outlined.near(p, tol));
         if (state !== null && on !== state) {
           const last = run[run.length - 1];
           flush();
@@ -223,9 +309,9 @@ export function overlayScore(ctx: RunContext, model: DrawingModel, svg: string, 
       }
       if (side[0] >= 0.5 * (x1 - x0) && side[1] >= 0.5 * (x1 - x0) && side[2] >= 0.5 * (y1 - y0) && side[3] >= 0.5 * (y1 - y0)) sheetWide.add(x.id);
     }
-    const notPipe = notPipeWidths(ctx.state.project);
+    const legendWidths = notPipeWidths(ctx.state.project, ctx.state.source);
     for (const x of pageNets)
-      if (!x.dash && notPipe.some(([lo, hi]) => x.w >= lo && x.w <= hi)) {
+      if (!x.dash && legendWidths.some(([lo, hi]) => x.w >= lo && x.w <= hi)) {
         sheetWide.add(x.id);
         res.ignored += Math.round(x.len);
       }
@@ -242,28 +328,43 @@ export function overlayScore(ctx: RunContext, model: DrawingModel, svg: string, 
     }
     const miss: Pt[][] = [];
     let [ph, pa, sh, sa] = [0, 0, 0, 0];
-    for (const net of pageNets) {
-      if (!process.has(net.id)) continue;
+    const processNets = pageNets.filter((x) => process.has(x.id));
+    let piece = 0;
+    const sampled = processNets.map((net) =>
+      net.path.map(([a, b]): Sample[] => {
+        piece++;
+        if (!net.dash && outline.has(strokeKey(a, b))) return [];
+        const L = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+        const u: Pt = [(b[0] - a[0]) / L, (b[1] - a[1]) / L];
+        return samples([a, b], step).filter((p) => !inSymbol(p) && !nearEquipment(p)).map((p): Sample => ({ p, u, piece, on: mine.near(p, tol) }));
+      }),
+    );
+    const counts = countOnce(sampled.filter((_, i) => !processNets[i].dash).flat(2), ink, step, 3 * px);
+    for (const [i, net] of processNets.entries()) {
       let netMiss = 0, netAll = 0;
       const pieceMiss: number[] = [];
-      for (const [a, b] of net.path) {
+      for (const pts of sampled[i]) {
         const before = netMiss;
         let run: Pt[] = [];
-        for (const p of samples([a, b], step)) {
-          if (inSymbol(p) || nearEquipment(p)) continue;
-          const on = mine.near(p, tol);
+        const flush = () => {
+          if (run.length >= 2) miss.push(run);
+          run = [];
+        };
+        for (const s of pts) {
+          if (!net.dash && !counts.has(s)) {
+            flush();
+            continue;
+          }
           netAll++;
-          if (net.dash) [sh, sa] = [sh + (on ? 1 : 0), sa + 1];
-          else [ph, pa] = [ph + (on ? 1 : 0), pa + 1];
-          if (!on) {
-            run.push(p);
+          if (net.dash) [sh, sa] = [sh + (s.on ? 1 : 0), sa + 1];
+          else [ph, pa] = [ph + (s.on ? 1 : 0), pa + 1];
+          if (s.on) flush();
+          else {
+            run.push(s.p);
             netMiss++;
-          } else if (run.length) {
-            if (run.length >= 2) miss.push(run);
-            run = [];
           }
         }
-        if (run.length >= 2) miss.push(run);
+        flush();
         pieceMiss.push(Math.round((netMiss - before) * step));
       }
       res.nets.push({ page: pg.n, net: net.id, dash: net.dash, drawn: Math.round(netAll * step), missed: Math.round(netMiss * step), pieces: pieceMiss });

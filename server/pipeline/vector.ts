@@ -28,6 +28,7 @@ export interface VectorPage {
   scale: number; // px per pt
   segs: Seg[];
   fills: BBox[]; // boxes of filled-only shapes (outlined text, arrowheads, solid symbols)
+  solids: [number, number][][]; // outlines of shapes stroked and filled in one colour (a thick line drawn as a filled bar)
   words: VWord[];
 }
 
@@ -115,7 +116,7 @@ export function extractVectorPage(pdf: string, n: number, px: [number, number]):
   try {
     svg = execFileSync("pdftocairo", ["-svg", "-f", String(n), "-l", String(n), pdf, "-"], { encoding: "utf8", maxBuffer: 512 * 1024 * 1024 });
   } catch {
-    return { n, kind: "raster", scale: 1, segs: [], fills: [], words: [] };
+    return { n, kind: "raster", scale: 1, segs: [], fills: [], solids: [], words: [] };
   }
   const head = /<svg[^>]*width="([\d.]+)pt"[^>]*height="([\d.]+)pt"/.exec(svg);
   const wPt = head ? Number(head[1]) : px[0];
@@ -124,6 +125,7 @@ export function extractVectorPage(pdf: string, n: number, px: [number, number]):
 
   const segs: Seg[] = [];
   const fills: BBox[] = [];
+  const solids: [number, number][][] = [];
   let k = 0;
   for (const m of body.matchAll(/<path\b[^>]*>/g)) {
     const tag = m[0];
@@ -149,6 +151,7 @@ export function extractVectorPage(pdf: string, n: number, px: [number, number]):
           if (a[0] === b[0] && a[1] === b[1]) continue;
           segs.push({ a, b, w: +sw.toFixed(2), curve: s.curve[j - 1], dash: dashed, path: idx });
         }
+      if (fill === stroke) for (const s of pieces) if (s.pts.length >= 3) solids.push(s.pts.map(toPx));
     } else if (fill !== "none") {
       const all = pieces.flatMap((s) => s.pts.map(toPx));
       if (all.length) {
@@ -163,9 +166,9 @@ export function extractVectorPage(pdf: string, n: number, px: [number, number]):
   if (kind === "vector") {
     const { bridges, drop } = bridgeHops(segs, px[0]);
     const kept = drop.size ? segs.filter((s) => !drop.has(s.path)) : segs;
-    return { n, kind, scale, segs: [...kept, ...bridges], fills, words };
+    return { n, kind, scale, segs: [...kept, ...bridges], fills, solids, words };
   }
-  return { n, kind, scale, segs, fills, words };
+  return { n, kind, scale, segs, fills, solids, words };
 }
 
 /** Words with boxes from pdftotext -bbox (coordinates in the rotated page, like pdftocairo). */

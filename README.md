@@ -20,6 +20,17 @@ npm run pipeline -- input/R9-001.pdf --depth verified --effort medium
 
 Productie-build: `npm run build && npm start` → <http://localhost:5175>.
 
+De server is alleen vanaf deze computer te bereiken (hij luistert op `127.0.0.1` en weigert verzoeken die van een andere website komen). Er zit geen login op, dus zet hem niet open naar het netwerk.
+
+## Controleren op de tekening
+
+De tab **Controle** toont de tekening met rechts een lijst van twijfelpunten: open punten uit de lezing, lijnen die wij tekenen maar die niet op de PDF liggen, en getekende lijnen die wij missen (de laatste twee alleen bij vectortekeningen, vanaf 150 px).
+
+- **Kijken.** Klik een punt en de tekening zoomt naar de plek. Scrollen of knijpen zoomt bij de muis, slepen verschuift. Lagen: *PDF*, *PDF + DEXPI*, *DEXPI* en *Afwijkingen* (het overlay-plaatje; niet bij een scan).
+- **Oordelen.** **K** = klopt, **M** = moet anders (met een opmerking), **N** = volgende. Klik een symbool en kies **Hier klopt iets niet** om zelf een punt toe te voegen. De oordelen staan in `output/<project>/review.json`.
+- **Laten corrigeren.** De knop onderaan start een correctie voor alleen de aangemerkte punten, met de opmerking erbij. Dat zijn betaalde model-calls, hooguit 10 plekken per keer. Wat daarna nog in de lijst staat, beoordeel je opnieuw. Een gewone correctie slaat punten over die op *klopt* staan.
+- *Klopt* verandert de lezing niet: het open punt blijft in de tabellen en het rapport staan.
+
 ## Pipeline
 
 | stap | wat | uitvoer |
@@ -77,7 +88,7 @@ Het model leest dezelfde tekening niet twee keer precies hetzelfde. Daarom wordt
 
 ## Grenzen
 
-- Het resultaat is een digitalisering voor early engineering, geen ontwerpvrijgave. Controleer altijd tegen de bron-PDF; de tab *Tekening* legt elk gelezen item als kader over het blad.
+- Het resultaat is een digitalisering voor early engineering, geen ontwerpvrijgave. Controleer altijd tegen de bron-PDF; de tab *Controle* legt elk gelezen item als kader over het blad.
 - De DEXPI-export bevat het procesmodel én een tekeninglaag (`Core/Diagram`): elk symbool staat op zijn plek uit de PDF, leidingen zijn orthogonaal getrokken tussen de knooppunten (hoogstens één knik). Het leidingverloop volgt dus niet exact de bron. Een SVG-voorbeeld (`<project>.dexpi.svg`) staat op het DEXPI-tabblad.
 - Symbolen komen uit `reference/dexpi_symbols_2.0.1.json`: de DEXPI 2.0.1-referentiesymbolen (© DEXPI e.V., CC BY 4.0) plus de FlowBite-symbolen, overgenomen uit `FlowBite_DEXPI_v1` (daar niets aangepast).
 - **A/B-check na een codewijziging: `npm run ab`.** Meet alle projecten twee keer, met de code in de werkmap en met de code van een git-commit (standaard `HEAD`). Beide doen dat op dezelfde opgeslagen runs, in het geheugen, zonder iets weg te schrijven en zonder model-calls (ca. 30 s).
@@ -133,6 +144,12 @@ Het model leest dezelfde tekening niet twee keer precies hetzelfde. Daarom wordt
     - A/B over alle projecten: R5_015 op de PDF 92,2 → 93,6 % en signaal 63,6 → 76,2 % (vooral door het getekende kader); R8_013 gelezen met Opus 5.6 op de PDF 86,0 → 88,8 %, leiding gevolgd 60,4 → 60,1 % (korte streepjes van 16 tot 36 px die eerst door de verzonnen lijnen werden geraakt). De overige projecten zijn gelijk.
   - Doorgetrokken en onderbroken signaallijnen (`wires` in `router.ts`): lijnen tussen instrumenten zijn soms doorgetrokken en zo dik als een leiding, en worden onderbroken waar een leiding of label ze kruist. Lukt de gewone signaalroute niet, dan zoekt de router nog eens, met ook de doorgetrokken lijnen die alleen instrumenten (en connectors) raken. Twee losse uiteinden die in elkaars verlengde naar elkaar wijzen tellen daarbij als één lijn, tot 3 % van de bladbreedte en alleen als er geen symbool tussen staat. Alleen een volledige route wordt gebruikt; de gewone routes veranderen niet.
     - A/B over alle projecten: R8_013 gelezen met Opus 5.6 op de PDF 88,8 → 98,1 % en leiding gevolgd 60,1 → 76,0 % (vier weegcelsignalen van samen ± 10.700 px; de meting telt deze doorgetrokken lijnen als leiding). R5_038 leiding gevolgd +0,3 en R8_014 op de PDF +0,3. De overige projecten zijn gelijk.
+  - Ontbrekende leidingen (`openPipes`, `secondPipes` in `vectorlayer.ts`, `frames` in `nets.ts`, `arrows` in `router.ts`):
+    - Een getekende leiding die nergens op uitkomt (open einde, of voorbij een aansluitpunt) komt nu in de DEXPI als `Pipe` met één aangesloten kant. Alleen als de leiding maar één symbool raakt, een los uiteinde heeft en minstens 80 % van de getekende lijn op weg naar dat uiteinde ligt.
+    - Twee getekende leidingen tussen dezelfde twee apparaten worden ook twee leidingen; elke leiding volgt haar eigen lijn.
+    - Een streep-puntkader om een deel van het blad telt niet meer als leiding. Uit een lijn die aan zo'n kader vastzat, worden geen nieuwe leidingen afgeleid: welke lijnen daar bij elkaar horen is onzeker (een maataanduiding met krullen verbond zo drie losse leidingen).
+    - Een pijlpunt die vlak voor een andere leiding stopt, telt als aftakking, mits dat stuk langer is dan een letter en de lijn er niet achter doorloopt.
+    - A/B over alle projecten (*op de PDF* / *leiding gevolgd*): R5_038 86,1 → 88,2 / 73,8 → 92,4; R10 94,2 → 95,6 / 79,7 → 95,1; PID023 82,8 → 95,5 / 91,9 → 90,9 (de daling is schijn: een foute lijn lag eerst over de rand van een filterhuis); PID016 *leiding gevolgd* 80,7 → 82,8; de droger 70,5 → 71,9. PID024, PID034, R9 en R5_015 gelezen met Opus 5.6: 0,05 tot 0,25 punt beter. De overige zijn gelijk; geen project slechter.
   - Verder: verzonnen lijnstukken per soort lijn, en de uitkomst van alle routes die de tekening vraagt.
 - **Openbare kopie.** Bij elke push naar `main` maakt de GitHub Action `.github/workflows/public-mirror.yml` een schone kopie en zet die in de openbare repo `pdf2DEXPi_v2-public`.
   - Wat eruit blijft: klanttekeningen (`input/`), antwoordsleutels (`reference/keys/`), `inspiration_corvic_ai/` en het gebouwde OCR-programma.
@@ -184,10 +201,17 @@ Het model leest dezelfde tekening niet twee keer precies hetzelfde. Daarom wordt
   - *pipe recall*: welk deel van de getekende doorgetrokken proceslijnen wij ook tekenen. Daaronder vallen ook doorgetrokken instrumentaansluitingen. Een lijn telt mee als hij een symbool raakt, er net voor stopt (pijlpunt) of via andere lijnen bij een symbool uitkomt. Kader, zonegrenzen en de omtrek van apparaten tellen niet.
   - *signal recall*: hetzelfde voor gestreepte lijnen.
 
-  In de app: tabblad **Overlay** per project (scores, het plaatje, de grootste gemiste en verzonnen stukken) en het kaartje *Op de PDF* bovenaan.
-  Elke run en `redexpi` schrijven `overlay.json` en `overlay-p<n>.png`: het blad vervaagd, groen = onze lijn op de tekening, rood = verzonnen, blauw = getekend maar gemist. Alle projecten: `npm run overlay` (`-v` geeft de grootste gemiste en verzonnen stukken met hun plek). `npm run compare` toont de drie getallen voor oud en nieuw. Een scan heeft geen vectorlaag en dus geen overlay-score.
+  Wat als één lijn telt, en wat geen leiding is (`overlay.ts`, `notpipe.ts`):
+  - **Een dikke leiding telt één keer.** CAD tekent een dikke lijn vaak als een gevulde balk met rand, of als strepen die elkaar raken. Die telden twee tot vier keer mee. Nu tellen strepen naast elkaar samen als er alleen inkt tussen zit, en de lijn is gevolgd als één van de strepen gevolgd is. Afstand alleen is geen goede regel: op PID034 liggen twee echte leidingen 1,3 mm uit elkaar, terwijl een dikke lijn op de R8-tekeningen 1,5 mm breed is. Een luchtkanaal als dubbele lijn met wit ertussen (HMD) telt nog als twee lijnen.
+  - **Gesloten omtrekken** (verwijsvlag, tekstkader, tankwand, pijlpunt) zijn geen leiding. Een leiding die heen en terug als gesloten vorm getekend is (PID034) heeft vrijwel geen breedte en blijft een leiding.
+  - **Een streep-puntkader** dat een deel van het blad omsluit (een pakketgrens) is geen leiding. Een streep-puntlijn die niets omsluit blijft er wel een (de stoomleiding in R9).
+  - Onze *leiding* langs zo'n kader of omtrek telt bij *precision* als verzonnen. Een signaallijn mag er wel op liggen, want paneelkaders tekenen we bewust.
+  - De correctie van de meetlat, met ongewijzigde tekeningen (*op de PDF* / *leiding gevolgd*, oud → nieuw): PID023 97,0 → 82,8 / 68,4 → 91,9 (een leiding van ons volgde het pakketkader); R8_013 94,4 → 93,3 / 68,5 → 81,1; gelezen met Opus 5.5 93,9 → 93,3 / 60,8 → 79,1 en met Opus 5.6 98,1 → 97,6 / 76,0 → 98,0; R8_014 gelijk / 79,6 → 92,2; R9 93,6 → 92,4 / 74,9 → 81,6; R10 94,4 → 94,2 / 74,8 → 79,7; PID034 97,1 → 96,9 / 92,9 → 96,4; PID006 99,0 → 97,4 / 96,8 → 99,2; R3_026 gelijk / 97,0 → 92,5 (dikke leidingen verhulden twee gemiste lijnen). De rest verandert hooguit 2,6 punt. **Cijfers van vóór deze wijziging, ook elders in dit bestand, zijn niet met nieuwe te vergelijken.**
+
+  In de app: tabblad **Controle**, laag *Afwijkingen* (het plaatje en de scores), met de grootste gemiste en verzonnen stukken in de lijst ernaast.
+  Elke run en `redexpi` schrijven `overlay.json` en `overlay-p<n>.png`: het blad vervaagd, groen = onze lijn op de tekening, rood = verzonnen, blauw = getekend maar gemist. Alle projecten, met hun bewaarde runs: `npm run overlay` (`-v` geeft de grootste gemiste en verzonnen stukken met hun plek). `npm run compare` toont de drie getallen voor oud en nieuw. Een scan heeft geen vectorlaag en dus geen overlay-score.
 - **Legenda per tekening voor de overlay (`reference/overlay-legend.json`).** Sommige tekeningen tekenen niet-leidingen even doorgetrokken als leidingen, bijvoorbeeld een opvangbak onder een tank, motorbekabeling of weegcelkabels. Die telden als "gemiste leiding" en drukten *leiding gevolgd* onterecht.
-  - Per tekening staan in het bestand de lijndiktes die geen procesleiding zijn, met wat het is. De overlay telt netten van die dikte niet als getekende leiding (`ignored` in het resultaat).
+  - Per tekening staan in het bestand de lijndiktes die geen procesleiding zijn, met wat het is. Dezelfde PDF onder een andere projectnaam gebruikt dezelfde legenda. De overlay telt netten van die dikte niet als getekende leiding (`ignored` in het resultaat).
   - Een dikte wordt alleen toegevoegd na controle op de tekening dat geen enkele leiding die dikte heeft. Een algemene regel (op dikte, of "lijn naar een instrumentbubbel") is gemeten en verworpen, omdat die ook echte leidingen wegstreepte (bijv. de procesleiding met TT67 in PID016).
   - Nu ingevuld voor de twee R8-tekeningen (zelfde tekenstijl): R8_013 *leiding gevolgd* 50,9 → 66,3 % en R8_014 58,5 → 78,1 %. Dat is een correctie van de meetlat, geen betere uitlezing. *Op de PDF* blijft gelijk en de andere projecten veranderen niet.
   - Het bestand noemt klantnamen en gaat dus niet mee naar de openbare kopie.

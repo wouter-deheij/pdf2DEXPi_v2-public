@@ -26,6 +26,8 @@ export interface Net {
   pattern: "solid" | "dash" | "dashdot";
   /** short diagonal strokes across the line: '//' marks (pneumatic) lean one way, 'x' marks (capillary) both */
   marks: { pos: number; neg: number };
+  /** a dash-dot frame that was left out ended on this line, or this line on it */
+  framed?: true;
 }
 
 interface S {
@@ -157,6 +159,12 @@ export interface NetOptions {
   items: Pick<Item, "id" | "bbox" | "category">[];
   /** regions to ignore entirely (title block, legend) */
   ignore?: BBox[];
+  /**
+   * dash-dot frames that enclose a part of the sheet (a skid or package boundary), as strokes per
+   * frame. Drawn in long pieces they look like solid lines, and pipes would seem to run along them:
+   * left out. One mostly recognised as dashed lines stays: signal lines may enclose an area too.
+   */
+  frames?: Seg[][];
 }
 
 export function buildNets(vp: VectorPage, W: number, opt: NetOptions): Net[] {
@@ -202,7 +210,8 @@ export function buildNets(vp: VectorPage, W: number, opt: NetOptions): Net[] {
     if (!grew) break;
   }
   for (const d of dashed) if (rest.dashed.includes(d)) for (const sg of shortSolid) if (!used.has(sg) && onDash(sg, d)) used.add(sg);
-  const all: S[] = [...outside.filter((s) => !used.has(s)).map((s) => ({ a: s.a, b: s.b, w: s.w, dash: s.dash, pattern: s.dash ? ("dash" as const) : undefined })), ...dashed];
+  const frame = new Set((opt.frames ?? []).filter((f) => f.filter((s) => s.dash || used.has(s)).length < 0.5 * f.length).flat());
+  const all: S[] = [...outside.filter((s) => !used.has(s) && !frame.has(s)).map((s) => ({ a: s.a, b: s.b, w: s.w, dash: s.dash, pattern: s.dash ? ("dash" as const) : undefined })), ...dashed];
 
   // 3. union pieces of one class that meet (end to end, or end on another piece: a tee)
   const grid = new Grid(Math.max(32, 0.01 * W));
@@ -345,6 +354,18 @@ export function buildNets(vp: VectorPage, W: number, opt: NetOptions): Net[] {
       } else net.ends.push(at);
     });
   });
+  if (frame.size)
+    all.forEach((s, i) => {
+      const net = byId.get(netOf.get(i) ?? "");
+      if (!net || net.dash || net.framed) return;
+      for (const f of frame) {
+        const tol = 1.5 + Math.max(s.w, f.w);
+        if ([f.a, f.b].some((p) => distPtSeg(p, s) <= tol) || [s.a, s.b].some((p) => distPtSeg(p, f) <= tol)) {
+          net.framed = true;
+          return;
+        }
+      }
+    });
   // marks across a line: short diagonal strokes (not part of any net) that cross one of its pieces
   for (const [i, s] of all.entries()) {
     if (netOf.has(i) || s.dash) continue;
