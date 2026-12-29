@@ -1,4 +1,5 @@
-import { OWN_SYMBOLS, symbolForType, TERMINAL, TOP_FED, UPRIGHT } from "./symbols.ts";
+import { actuatorSymbol, OWN_SYMBOLS, DIRECTED, SELF_DRIVEN, symbolForType, TOP_FED } from "./symbols.ts";
+import { FIT, REDRAWN, TERMINAL, UPRIGHT } from "./symbols-iso.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { ROOT } from "../config.ts";
@@ -72,8 +73,8 @@ export { lib as symbolLibrary };
 function lib(): Lib {
   if (LIB) return LIB;
   LIB = JSON.parse(fs.readFileSync(path.join(ROOT, "reference", "dexpi_symbols_2.0.1.json"), "utf8")) as Lib;
-  const black = "<AggregatedDataValue type=\"Core/Diagram.Stroke\"><Data property=\"Color\">" + color([0, 0, 0]) + "</Data><Data property=\"DashStyle\"><DataReference data=\"Core/Diagram.DashStyle.Solid\"/></Data><Data property=\"Width\"><Double>0.25</Double></Data></AggregatedDataValue>";
-  const poly = (pts: [number, number][]) => `<Object type="Core/Diagram.PolyLine"><Data property="Points">${pts.map(([x, y]) => point(x, y)).join("")}</Data><Data property="Stroke">${black}</Data></Object>`;
+  const olive = "<AggregatedDataValue type=\"Core/Diagram.Stroke\"><Data property=\"Color\">" + color([128, 128, 0]) + "</Data><Data property=\"DashStyle\"><DataReference data=\"Core/Diagram.DashStyle.Solid\"/></Data><Data property=\"Width\"><Double>0.25</Double></Data></AggregatedDataValue>";
+  const poly = (pts: [number, number][]) => `<Object type="Core/Diagram.PolyLine"><Data property="Points">${pts.map(([x, y]) => point(x, y)).join("")}</Data><Data property="Stroke">${olive}</Data></Object>`;
   const own = (name: string, prims: string[], bbox: [number, number, number, number]) => {
     LIB!.symbols[name] = {
       bbox,
@@ -84,6 +85,15 @@ function lib(): Lib {
   // ISO 10628 generic valve (bow tie) and a generic in-line item (rectangle)
   own("PID_GENERIC_VALVE_SHAPE", [poly([[-5, -2.5], [5, 2.5], [5, -2.5], [-5, 2.5], [-5, -2.5]])], [-5, -2.5, 5, 2.5]);
   own("PID_GENERIC_INLINE_SHAPE", [poly([[-4, -2], [4, -2], [4, 2], [-4, 2], [-4, -2]])], [-4, -2, 4, 2]);
+  // a class that covers many kinds gets a neutral shape
+  Object.assign(LIB.class_symbol, { Crusher: "STUDIO_GRINDER_SHAPE", MechanicalSeparator: "GENERIC_EQUIPMENT_SHAPE" });
+  for (const [cls, symbol, quality] of FIT) {
+    const key = Object.keys(LIB.dexpi_class_symbols).find((k) => k.endsWith(`.${cls}`))!;
+    const list = LIB.dexpi_class_symbols[key], at = list.findIndex((x) => x.symbol === symbol);
+    if (at < 0) throw new Error(`${symbol} is not listed under ${cls}`);
+    if (quality) list[at].quality = quality;
+    else list.splice(at, 1);
+  }
   for (const [id, s] of Object.entries(OWN_SYMBOLS)) {
     LIB.symbols[id] = { bbox: s.bbox, source: "pid-to-dexpi (own)", xml: s.xml };
     for (const [cls, quality] of s.classes) {
@@ -91,13 +101,14 @@ function lib(): Lib {
       (LIB.dexpi_class_symbols[key] ??= []).push({ symbol: id, quality });
     }
   }
+  for (const [id, s] of Object.entries(REDRAWN)) LIB.symbols[id] = { bbox: s.bbox, source: "pid-to-dexpi (own)", xml: s.xml };
   return LIB;
 }
 
 /** The symbol for a class; `type` is what was read, and tells kinds apart that share a class. */
-export function chooseSymbol(cls: string, fallback: "equipment" | "valve" | "inline", type?: string | null): string {
+export function chooseSymbol(cls: string, fallback: "equipment" | "valve" | "inline", type?: string | null, description?: string | null): string {
   const L = lib();
-  const byType = symbolForType(fallback, cls, type);
+  const byType = symbolForType(fallback, cls, type, description);
   if (byType) return byType;
   if (L.class_symbol[cls]) return L.class_symbol[cls];
   const sc0 = L.studio.dexpi_class[cls];
@@ -257,12 +268,47 @@ export function buildDiagram(model: DrawingModel, trace: DexpiTrace, routers?: M
   const kneeWhy = new Map<string, number>();
   const usedShapes = new Set<string>();
   const use = (shape: string, p: Pt, rot = 0, sx = 1, sy = sx): El => (usedShapes.add(shape), { t: "use", shape, p, rot: ((rot % 360) + 360) % 360, sx, sy });
-  const fit = (shape: string, r: BBox): El => {
+  const fit = (shape: string, r: BBox, rot = 0): El => {
     const [x0, y0, x1, y1] = L.symbols[shape].bbox;
-    const sx = Math.max(Math.min((r[2] - r[0]) / Math.max(x1 - x0, 1e-3), 8), 0.05);
-    const sy = Math.max(Math.min((r[3] - r[1]) / Math.max(y1 - y0, 1e-3), 8), 0.05);
-    const c = mid(r);
-    return use(shape, [c[0] - (sx * (x0 + x1)) / 2, c[1] - (sy * (y0 + y1)) / 2], 0, sx, sy);
+    const w = r[2] - r[0], h = r[3] - r[1], quarter = rot % 180 !== 0;
+    const sx = Math.max(Math.min((quarter ? h : w) / Math.max(x1 - x0, 1e-3), 8), 0.05);
+    const sy = Math.max(Math.min((quarter ? w : h) / Math.max(y1 - y0, 1e-3), 8), 0.05);
+    const c = mid(r), mx = (sx * (x0 + x1)) / 2, my = (sy * (y0 + y1)) / 2;
+    const cos = Math.round(Math.cos((rot * Math.PI) / 180)), sin = Math.round(Math.sin((rot * Math.PI) / 180));
+    return use(shape, [c[0] - (mx * cos - my * sin), c[1] - (mx * sin + my * cos)], rot, sx, sy);
+  };
+  /** Which way a pump or fan delivers, as a turn of its symbol: from the sides its pipes join it; 0 where those do not agree. */
+  const delivery = (it: Item): number => {
+    const c = [(it.bbox[0] + it.bbox[2]) / 2, (it.bbox[1] + it.bbox[3]) / 2], half = [(it.bbox[2] - it.bbox[0]) / 2, (it.bbox[3] - it.bbox[1]) / 2];
+    const side = (end: "from" | "to"): number | null => {
+      const turns = new Set<number>();
+      for (const l of model.lines.filter((l) => l[end].ref === it.id)) {
+        const next = end === "from" ? l.components[0] ?? l.to.ref : l.components[l.components.length - 1] ?? l.from.ref;
+        const joining = (model.pipe_routes ?? []).filter((r) => r.pts.length && ((r.a === it.id && r.b === next) || (r.b === it.id && r.a === next)));
+        const near = next ? items.get(next) : undefined;
+        if (!joining.length && near && near.page === it.page) {
+          // no drawn pipe found: the part next to it, when that is close by and plainly to one side
+          const du = (near.bbox[0] + near.bbox[2]) / 2 - c[0], dv = (near.bbox[1] + near.bbox[3]) / 2 - c[1];
+          const [far, less] = [Math.max(Math.abs(du), Math.abs(dv)), Math.min(Math.abs(du), Math.abs(dv))], size = Math.min(...half);
+          if (far > size && far < 8 * size && far > 2 * less) turns.add(Math.abs(du) > Math.abs(dv) ? (du > 0 ? 0 : 180) : dv > 0 ? 90 : 270);
+        }
+        for (const r of joining) {
+          const p = r.a === it.id ? r.pts[0] : r.pts[r.pts.length - 1];
+          const u = (p[0] - c[0]) / half[0], v = (p[1] - c[1]) / half[1];
+          if (Math.max(Math.abs(u), Math.abs(v)) < 0.6 || Math.abs(Math.abs(u) - Math.abs(v)) < 0.3) continue; // inside the symbol, or at a corner
+          turns.add(Math.abs(u) > Math.abs(v) ? (u > 0 ? 0 : 180) : v > 0 ? 90 : 270);
+        }
+      }
+      return turns.size === 1 ? [...turns][0] : null;
+    };
+    const out = side("from"), suction = side("to");
+    if (out === null && suction === null) return 0;
+    if (suction === null) return out! % 180 === 0 ? out! : 0;
+    const away = (suction + 180) % 360;
+    if (out === null) return away % 180 === 0 ? away : 0;
+    if (out === suction) return 0;
+    // sucks from one side and delivers up or down: a centrifugal pump is drawn along its suction
+    return out === away || out % 180 === 0 ? out : away;
   };
 
   /** a pipe along the drawn lines of the PDF where no single net joins its ends (page router, vector pages) */
@@ -423,6 +469,51 @@ export function buildDiagram(model: DrawingModel, trace: DexpiTrace, routers?: M
   for (const l of trace.lines) for (const e of l.elems) if ((e.kind === "tee" || e.kind === "teeEnd") && teePos.has(e.id)) centre.set(e, teePos.get(e.id)!);
 
   // ---- 3. piping node positions
+  /**
+   * Where the drawn pipe runs through a symbol: along x or y, and on which line. The read box of a valve
+   * holds its actuator too, so its middle is not on the pipe. Null where the two sides do not agree.
+   */
+  const seatOn = (l: TraceLine, k: number, id: string): { horizontal: boolean; at: number } | null => {
+    const it = items.get(id)!;
+    const R = routers?.get(it.page);
+    const found: { horizontal: boolean; at: number }[] = [];
+    for (const step of [-1, 1]) {
+      const nb = knownElem(l, k, step);
+      if (!nb) continue;
+      const other = elemItem(nb);
+      const rs = other && routes.get([id, other.id].sort().join("|"));
+      const pt = other ? null : toPx(centre.get(nb)!);
+      if ((other ?? pt)?.page !== it.page || other?.id === id) continue;
+      let pts = rs?.length === 1 ? (rs[0].a === id ? rs[0].pts : [...rs[0].pts].reverse()) : null;
+      if (!pts && R) {
+        pts = R.route({ box: it.bbox }, other ? { box: other.bbox } : { p: pt!.p });
+        if (R.why === "partial") pts = null;
+      }
+      if (!pts || pts.length < 2) continue;
+      const [p, q] = pts;
+      const dx = Math.abs(q[0] - p[0]), dy = Math.abs(q[1] - p[1]);
+      const horizontal = dx > dy, b = it.bbox;
+      const at = horizontal ? p[1] : p[0];
+      // a line along the edge of the box passes the symbol, it does not run through its body
+      const [lo, hi] = horizontal ? [b[1], b[3]] : [b[0], b[2]];
+      const edge = 0.2 * Math.min(b[2] - b[0], b[3] - b[1]);
+      if (Math.min(dx, dy) > 0.1 * Math.max(dx, dy) || at < lo + edge || at > hi - edge) continue;
+      found.push({ horizontal, at });
+    }
+    if (!found.length) return null;
+    const [f, g] = found, size = Math.max(it.bbox[2] - it.bbox[0], it.bbox[3] - it.bbox[1]);
+    if (g && (g.horizontal !== f.horizontal || Math.abs(g.at - f.at) > 0.1 * size)) return null;
+    const mm = toMM(it.page, f.horizontal ? [it.bbox[0], f.at] : [f.at, it.bbox[1]]);
+    return { horizontal: f.horizontal, at: f.horizontal ? mm[1] : mm[0] };
+  };
+  /** what stands on a component's body: turn from upright, distance it reaches from the pipe (mm) */
+  const standing = new Map<string, { turn: number; reach: number }>();
+  /** the actuator of a valve, on the side where the drawing has it */
+  const actuatorOn = (id: string, vertical: boolean) => {
+    const s = standing.get(id);
+    const turn = s?.turn ?? (vertical ? 270 : 0);
+    return { turn, scale: s ? Math.max(0.3, Math.min(0.8, s.reach / 9)) : 0.35 };
+  };
   const nodePos = new Map<string, Pt>();
   const compDir = new Map<string, Pt>(); // unit vector along the run
   const stubs = new Set(model.lines.filter((l) => l.stub).map((l) => l.id));
@@ -445,6 +536,7 @@ export function buildDiagram(model: DrawingModel, trace: DexpiTrace, routers?: M
       } else if (e.kind === "tee") {
         for (const n of e.nodes) nodePos.set(n, c);
       } else {
+        const seat = seatOn(l, k, e.id);
         const prev = known(l, k, -1) ?? c, next = known(l, k, 1) ?? c;
         const dx = next[0] - prev[0], dy = next[1] - prev[1];
         let u: Pt = Math.abs(dx) >= Math.abs(dy) ? [1, 0] : [0, 1];
@@ -452,13 +544,25 @@ export function buildDiagram(model: DrawingModel, trace: DexpiTrace, routers?: M
         const r = rect(items.get(e.id))!;
         // alone on its run: along the longer side of the drawn symbol
         if (!dx && !dy && r[3] - r[1] > r[2] - r[0]) u = [0, 1];
-        const len = Math.max(2.5, Math.min(8, Math.max(r[2] - r[0], r[3] - r[1])));
-        nodePos.set(e.n1, [c[0] - (u[0] * len) / 2, c[1] - (u[1] * len) / 2]);
-        nodePos.set(e.n2, [c[0] + (u[0] * len) / 2, c[1] + (u[1] * len) / 2]);
+        let size = Math.max(r[2] - r[0], r[3] - r[1]);
+        let c0 = c;
+        if (seat) {
+          const h = seat.horizontal;
+          if (h !== (u[0] !== 0)) u = h ? [(dx || 1) < 0 ? -1 : 1, 0] : [0, (dy || 1) < 0 ? -1 : 1];
+          c0 = h ? [c[0], seat.at] : [seat.at, c[1]];
+          size = h ? r[2] - r[0] : r[3] - r[1];
+          // the rest of the drawn symbol (actuator, handwheel) stands on the side where the box goes on
+          const over = (h ? c[1] : c[0]) - seat.at, across = h ? r[3] - r[1] : r[2] - r[0];
+          if (Math.abs(over) > 0.12 * across) standing.set(e.id, { turn: h ? (over < 0 ? 0 : 180) : over > 0 ? 90 : 270, reach: Math.abs(over) + across / 2 });
+        }
+        const len = Math.max(2.5, Math.min(8, size));
+        nodePos.set(e.n1, [c0[0] - (u[0] * len) / 2, c0[1] - (u[1] * len) / 2]);
+        nodePos.set(e.n2, [c0[0] + (u[0] * len) / 2, c0[1] + (u[1] * len) / 2]);
         compDir.set(e.id, u);
       }
     });
   const placed = new Set<string>();
+  const driven = new Set(trace.instruments.flatMap((i) => i.acts.map((a) => a.valve)));
   const pnp = (node: string): G[] => {
     if (placed.has(node) || !nodePos.has(node)) return [];
     placed.add(node);
@@ -522,7 +626,7 @@ export function buildDiagram(model: DrawingModel, trace: DexpiTrace, routers?: M
     const cls = trace.equipment.find((e) => e.id === it.id)?.cls ?? "*";
     const shape = chooseSymbol(cls, "equipment", it.type);
     const g: G[] = [
-      stat(fit(shape, r)),
+      stat(fit(shape, r, DIRECTED.has(shape) ? delivery(it) : 0)),
       // untagged equipment: show what it is (the TagName attribute holds an internal id)
       label("EquipmentTagNameLabel", it.tag ? text([mid(r)[0], r[1] - 0.8], it.tag, 2.0, "CenterBottom", [{ attr: "TagName", obj: it.id }]) : text([mid(r)[0], r[1] - 0.8], short(it.description ?? it.type, 22), 1.6, "CenterBottom")),
     ];
@@ -548,12 +652,14 @@ export function buildDiagram(model: DrawingModel, trace: DexpiTrace, routers?: M
           const a = nodePos.get(e.n1)!, b = nodePos.get(e.n2)!;
           const c: Pt = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
           const u = compDir.get(e.id) ?? [1, 0];
-          const shape = chooseSymbol(e.cls, it.category === "valve" ? "valve" : "inline", it.type);
+          const shape = chooseSymbol(e.cls, it.category === "valve" ? "valve" : "inline", it.type, it.description);
           const [x0, y0, x1, y1] = L.symbols[shape].bbox;
           const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
           let sc = len / Math.max(x1 - x0, 1);
           let rot = (u[0] ? 0 : 90) + (u[0] < 0 || u[1] < 0 ? 180 : 0);
-          if (UPRIGHT.has(shape)) rot %= 180;
+          const actuator = actuatorSymbol(shape, it);
+          const act = actuatorOn(e.id, u[1] !== 0);
+          if (UPRIGHT.has(shape)) rot = standing.has(e.id) || actuator ? act.turn : rot % 180;
           let at = c;
           if (TERMINAL.has(shape)) {
             // the pipe ends in it: its one connection point goes on the end of the pipe, facing it
@@ -571,9 +677,12 @@ export function buildDiagram(model: DrawingModel, trace: DexpiTrace, routers?: M
             at = [end[0] - (ex * Math.cos(r) - ey * Math.sin(r)), end[1] - (ex * Math.sin(r) + ey * Math.cos(r))];
           }
           const sub: G[] = [...pnp(e.n1), ...pnp(e.n2), stat(use(shape, at, rot, sc))];
+          // one that an instrument drives is drawn with its actuating system
+          if (actuator && !driven.has(e.id)) sub.push(stat(use(actuator, c, act.turn, act.scale)));
           if (it.tag) {
             // clear of a handwheel or bonnet, which stands above the pipe, or right of it
-            const top = UPRIGHT.has(shape) ? -y0 * sc : 0;
+            const up = u[1] ? 90 : 0;
+            const top = Math.max(UPRIGHT.has(shape) && rot === up ? -y0 * sc : 0, (actuator || driven.has(e.id)) && act.turn === up ? 9 * act.scale : 0);
             const lp: Pt = u[1] ? [c[0] + Math.max(2.4, top + 0.6), c[1]] : [c[0], c[1] - Math.max(2.6, top + 1)];
             sub.push(label("ValveLabel", text(lp, it.tag, 1.3, u[1] ? "LeftCenter" : "CenterCenter", e.hasNumber ? [{ attr: "PipingComponentNumber", obj: e.id }] : undefined)));
           }
@@ -731,7 +840,15 @@ export function buildDiagram(model: DrawingModel, trace: DexpiTrace, routers?: M
         const len = pl.slice(1).reduce((s, q, i) => s + Math.abs(q[0] - pl[i][0]) + Math.abs(q[1] - pl[i][1]), 0);
         const off = pageOff.get(it.page) ?? 0;
         const px = pl.map((q): Pt => [q[0] / MM, (q[1] - off) / MM]);
-        if (R && len >= ML_MAX * W && Math.max(R.onDrawn(px), R.signal?.onDrawn(px) ?? 0) < ML_ON) {
+        // the leg along the pipe it measures lies on that pipe's own line: no sign that the measuring line is drawn
+        const own = ins.sensing?.kind === "segment" ? (segPath.get(ins.sensing.id) ?? []) : [];
+        const m0: Pt = [(pl[0][0] + pl[1][0]) / 2, (pl[0][1] + pl[1][1]) / 2];
+        const alongPipe = pl.length > 2 && own.some((q) => { const n = nearestOnPath(q, m0); return Math.hypot(n[0] - m0[0], n[1] - m0[1]) < GAP; });
+        const judged = alongPipe ? px.slice(1) : px;
+        // what is left may run over another pipe: that line is drawn for the pipe
+        const m1: Pt = [(pl[1][0] + (pl[2] ?? pl[1])[0]) / 2, (pl[1][1] + (pl[2] ?? pl[1])[1]) / 2];
+        const overPipe = alongPipe && [...segPath.values()].flat().some((q) => { const n = nearestOnPath(q, m1); return Math.hypot(n[0] - m1[0], n[1] - m1[1]) < GAP; });
+        if (R && len >= ML_MAX * W && (overPipe || Math.max(R.onDrawn(judged), R.signal?.onDrawn(judged) ?? 0) < ML_ON)) {
           longMl++;
           const from = { box: it.bbox }, to = { p: px[0] };
           const st = [R.stub(from, to), R.signal?.stub(from, to) ?? null].filter((x): x is Pt[] => !!x).sort((x, y) => plen(y) - plen(x))[0];
@@ -784,7 +901,13 @@ export function buildDiagram(model: DrawingModel, trace: DexpiTrace, routers?: M
       const n1 = nodePos.get(v.n1)!, n2 = nodePos.get(v.n2)!;
       const vc: Pt = [(n1[0] + n2[0]) / 2, (n1[1] + n2[1]) / 2];
       const horiz = Math.abs(n2[0] - n1[0]) >= Math.abs(n2[1] - n1[1]);
-      const top: Pt = horiz ? [vc[0], vc[1] - 3] : [vc[0] - 3, vc[1]];
+      const { turn, scale } = actuatorOn(a.valve, !horiz);
+      const valve = items.get(a.valve)!;
+      const body = chooseSymbol(v.cls, "valve", valve.type, valve.description);
+      // a body that shows its own drive gets no second one
+      const shape = SELF_DRIVEN.has(body) ? null : actuatorSymbol(body, valve) ?? "ISA_DIAPHRAGM_ACTUATOR_SHAPE";
+      const h = 9 * scale - 0.15;
+      const top: Pt = turn === 0 ? [vc[0], vc[1] - h] : turn === 180 ? [vc[0], vc[1] + h] : turn === 90 ? [vc[0] + h, vc[1]] : [vc[0] - h, vc[1]];
       const port = portToward(top);
       const pp = ports[port];
       const inner: Pt[] = Math.abs(pp[0] - top[0]) < GAP || Math.abs(pp[1] - top[1]) < GAP ? [] : port === "left" || port === "right" ? [[top[0], pp[1]]] : [[pp[0], top[1]]];
@@ -798,7 +921,7 @@ export function buildDiagram(model: DrawingModel, trace: DexpiTrace, routers?: M
       groups.push(
         rg(a.as, [
           label("ActuatingSystemNumberLabel", text([top[0] + 1.5, top[1] - 1], a.number, 1.1, "LeftCenter", [{ attr: "ActuatingSystemNumber", obj: a.as }])),
-          rg(a.ca, [stat(use("ISA_DIAPHRAGM_ACTUATOR_SHAPE", vc, horiz ? 0 : 270, 0.35))], [{ id: `${a.as}.act`, kind: "instr", p: top }]),
+          rg(a.ca, shape ? [stat(use(shape, vc, turn, scale))] : [], [{ id: `${a.as}.act`, kind: "instr", p: top }]),
         ]),
       );
     }

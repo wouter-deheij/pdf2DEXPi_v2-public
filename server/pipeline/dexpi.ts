@@ -22,8 +22,7 @@ import { buildDiagram, diagramSvg, diagramXml, type DexpiTrace, type TraceElem, 
 const EQUIP = new Set<string>(DEXPI_EQUIPMENT);
 const PIPING = new Set<string>(DEXPI_PIPING);
 
-type Classed = Pick<Item, "category" | "type" | "description" | "dexpi_class">;
-export function equipmentClass(i: Classed): string {
+function equipmentClass(i: Item): string {
   if (i.dexpi_class && EQUIP.has(i.dexpi_class)) return i.dexpi_class;
   const t = `${i.type} ${i.description ?? ""}`.toLowerCase();
   if (/peristaltic|dosing|diaphragm pump|metering/.test(t)) return "RotaryPump";
@@ -42,7 +41,7 @@ export function equipmentClass(i: Classed): string {
   return "Vessel";
 }
 
-export function pipingClass(i: Classed): string {
+function pipingClass(i: Item): string {
   if (i.dexpi_class && PIPING.has(i.dexpi_class) && !/OffPageConnector/.test(i.dexpi_class)) return i.dexpi_class;
   const t = `${i.type}`.toLowerCase();
   const table: [RegExp, string][] = [

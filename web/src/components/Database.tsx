@@ -46,12 +46,12 @@ function Objects({ objects, chosen, onChoose }: { objects: LibraryObject[] | nul
   const [group, setGroup] = useState("");
   const [food, setFood] = useState(false);
   const groups = [...new Set((objects ?? []).map((o) => o.group))];
-  const shown = (objects ?? []).filter((o) => (!group || o.group === group) && (!food || o.food) && hits(`${o.name} ${o.group} ${o.id} ${o.classes.map((c) => c.name).join(" ")}`, query));
+  const shown = (objects ?? []).filter((o) => (!group || o.group === group) && (!food || o.food) && hits(`${o.name} ${o.nameEn} ${o.group} ${o.id} ${o.norm ?? ""} ${o.classes.map((c) => c.name).join(" ")}`, query));
   const object = objects?.find((o) => o.id === chosen) ?? null;
   return (
     <>
       <div className="row wrap">
-        <input className="search" type="search" placeholder="Zoek op naam of klasse" aria-label="Zoeken in objecten" value={query} onChange={(e) => setQuery(e.target.value)} />
+        <input className="search" type="search" placeholder="Zoek op naam (NL/EN) of klasse" aria-label="Zoeken in objecten" value={query} onChange={(e) => setQuery(e.target.value)} />
         <select className="auto" aria-label="Groep" value={group} onChange={(e) => setGroup(e.target.value)}>
           <option value="">Alle groepen</option>
           {groups.map((g) => (
@@ -76,7 +76,12 @@ function Objects({ objects, chosen, onChoose }: { objects: LibraryObject[] | nul
                     .map((o) => (
                       <button key={o.id} className={`object ${o.id === chosen ? "active" : ""}`} aria-pressed={o.id === chosen} onClick={() => onChoose(o.id === chosen ? null : o.id)}>
                         <Symbol o={o} />
-                        <span>{o.name}</span>
+                        <span>
+                          {o.name}
+                          <span className="name-en" lang="en">
+                            {o.nameEn}
+                          </span>
+                        </span>
                       </button>
                     ))}
                 </div>
@@ -107,7 +112,12 @@ function Detail({ o, onClose }: { o: LibraryObject; onClose: () => void }) {
   return (
     <aside className="card object-detail" aria-label={o.name}>
       <div className="row between">
-        <h2>{o.name}</h2>
+        <div>
+          <h2>{o.name}</h2>
+          <div className="small muted" lang="en">
+            {o.nameEn}
+          </div>
+        </div>
         <button className="icon-button" onClick={onClose} aria-label="Sluiten">
           ✕
         </button>
@@ -132,6 +142,8 @@ function Detail({ o, onClose }: { o: LibraryObject; onClose: () => void }) {
         </dd>
         <dt>Herkomst</dt>
         <dd>{o.origin === "dexpi" ? "Referentietekening DEXPI 2.0.1, © DEXPI e.V., CC BY 4.0" : "Eigen symbool"}</dd>
+        <dt>Vorm volgens</dt>
+        <dd>{o.norm ?? "Geen norm, gebruikelijke vorm op P&ID's"}</dd>
         <dt>Uitvoeringen</dt>
         <dd>
           <div>
