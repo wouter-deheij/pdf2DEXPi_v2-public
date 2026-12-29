@@ -39,10 +39,12 @@ De routes staan in `web/src/connections.ts`. De lijst met DEXPI-bestanden komt u
 
 Een eigen pagina (`?view=database`), te openen vanuit het dashboard en het appmenu:
 
-- **Objecten**: alle symbolen waarmee we tekenen, per groep, met DEXPI-klasse, herkomst, XML en hoe vaak ze in de tekeningen voorkomen. Een filter toont alleen voedselverwerking. De pagina leest `reference/dexpi_symbols_2.0.1.json`, hetzelfde bestand als de DEXPI-export; de Nederlandse namen en groepen staan in `server/objects.ts`.
+- **Objecten**: alle symbolen waarmee we tekenen, per groep, met DEXPI-klasse, herkomst, XML en hoe vaak ze in de tekeningen voorkomen. Een filter toont alleen voedselverwerking. De pagina gebruikt dezelfde bron als de DEXPI-export: `reference/dexpi_symbols_2.0.1.json` plus onze eigen aanvullingen in `server/pipeline/symbols.ts`. De Nederlandse namen en groepen staan in `server/objects.ts`.
+- **Eigen objecten**: 40 symbolen die de referentiebibliotheek niet heeft, zoals membraanklep, driewegklep, condenspot, slang, sproeier, motor en tankwagen. Zelf getekend in de gebruikelijke P&ID-stijl, niet overgenomen uit een tekening. Elk object heeft een groep, DEXPI-klasse en aansluitpunten (plaats en richting). DEXPI kent geen aansluitpunten in een symbool; ze staan daarom alleen in onze bibliotheek en niet in de XML. De kenmerken per klasse komen uit het officiële DEXPI-model.
+- **Keuze van het symbool**: op DEXPI-klasse, en waar die te ruim is ook op het gelezen type. Een bediende vlinderklep houdt klasse `OperatedValve` en wordt als vlinderklep getekend (`RULES` in `symbols.ts`). Zegt het type niets, dan blijft het algemene symbool staan.
 - **In tekeningen**: alle apparaten, kleppen, leidingdelen, instrumenten en leidingen uit alle tekeningen, uit `output/_catalog.sqlite` (`listParts` in `server/store.ts`).
 
-De pagina is alleen om te bekijken. Een Visio- en AutoCAD-uitvoering per object, aansluitpunten en een module om objecten te ontwerpen en te beheren zijn er nog niet.
+De pagina is alleen om te bekijken. Een Visio- en AutoCAD-uitvoering per object, aansluitpunten voor de 106 objecten uit de referentiebibliotheek en een module om objecten te ontwerpen en te beheren zijn er nog niet.
 
 ### Vormgeving: FTS Engineering Suite
 

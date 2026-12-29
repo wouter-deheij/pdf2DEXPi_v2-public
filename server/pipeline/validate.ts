@@ -248,6 +248,13 @@ function checkSchema(xml: string): string[] | null {
   return lines.length ? lines : [`xmllint stopped: ${r.error?.message ?? r.stderr?.trim() ?? r.status}`];
 }
 
+/** The data attributes the standard gives a class of the Plant model, its own and inherited. */
+export function classAttributes(cls: string): string[] {
+  const mm = (shared ??= new Metamodel());
+  const q = [...mm.classes.keys()].find((k) => k.startsWith("Plant/") && k.endsWith(`.${cls}`));
+  return q ? [...mm.props(q).values()].filter((p) => p.kind === "data").map((p) => p.name).sort() : [];
+}
+
 export function validateDexpi(xml: string, schema = true): Validation {
   const s = schema ? checkSchema(xml) : null;
   try {

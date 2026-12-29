@@ -358,3 +358,6 @@ button.linklike { min-height: 0; border: none; background: none; padding: 0; col
   .database-list { overflow: visible; }
   .database-table { flex: none; max-height: 70vh; }
 }
+
+.symbol .connection-point { fill: #0b63ce; }
+.attributes { margin: 6px 0 0; padding-left: 18px; }

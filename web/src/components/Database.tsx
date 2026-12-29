@@ -9,6 +9,7 @@ const QUALITY: Record<LibraryObject["classes"][number]["quality"], string> = {
   specialisatie: "specifieker dan de klasse",
   benadering: "dichtstbijzijnde klasse",
 };
+const SIDES: Record<number, string> = { 0: "Rechts", 90: "Onder", 180: "Links", 270: "Boven" };
 const STEP = 200;
 const hits = (text: string, query: string) => {
   const t = text.toLowerCase();
@@ -90,10 +91,15 @@ function Objects({ objects, chosen, onChoose }: { objects: LibraryObject[] | nul
 }
 
 /** The shape itself, from the DEXPI definition; on white, like the drawing sheet. */
-function Symbol({ o }: { o: LibraryObject }) {
+function Symbol({ o, points = false }: { o: LibraryObject; points?: boolean }) {
   const [x, y, w, h] = o.box;
   const pad = Math.max(w, h) * 0.08 + 0.5;
-  return <svg className="symbol" viewBox={`${x - pad} ${y - pad} ${w + 2 * pad} ${h + 2 * pad}`} aria-hidden="true" dangerouslySetInnerHTML={{ __html: o.svg }} />;
+  return (
+    <svg className="symbol" viewBox={`${x - pad} ${y - pad} ${w + 2 * pad} ${h + 2 * pad}`} aria-hidden="true">
+      <g dangerouslySetInnerHTML={{ __html: o.svg }} />
+      {points && o.points?.map((p, i) => <circle key={i} className="connection-point" cx={p.x} cy={p.y} r={pad * 0.3} />)}
+    </svg>
+  );
 }
 
 function Detail({ o, onClose }: { o: LibraryObject; onClose: () => void }) {
@@ -106,7 +112,7 @@ function Detail({ o, onClose }: { o: LibraryObject; onClose: () => void }) {
           ✕
         </button>
       </div>
-      <Symbol o={o} />
+      <Symbol o={o} points />
       <dl>
         <dt>DEXPI-klasse</dt>
         <dd>
@@ -139,8 +145,28 @@ function Detail({ o, onClose }: { o: LibraryObject; onClose: () => void }) {
           </div>
         </dd>
         <dt>Aansluitpunten</dt>
-        <dd>Nog niet vastgelegd</dd>
+        <dd>
+          {!o.points && "Nog niet vastgelegd"}
+          {o.points?.length === 0 && "Geen, hier komt geen leiding op aan"}
+          {o.points?.map((p, i) => (
+            <div key={i}>
+              {SIDES[p.angle] ?? `${p.angle}°`} <span className="small muted">({p.x}, {p.y} mm)</span>
+            </div>
+          ))}
+        </dd>
+        <dt>Kenmerken in DEXPI</dt>
+        <dd>{o.attributes.length ? `${o.attributes.length} bij klasse ${o.classes[0]?.name ?? ""}` : "Geen"}</dd>
       </dl>
+      {o.attributes.length > 0 && (
+        <details>
+          <summary>Kenmerken</summary>
+          <ul className="attributes small">
+            {o.attributes.map((a) => (
+              <li key={a}>{a}</li>
+            ))}
+          </ul>
+        </details>
+      )}
       <details>
         <summary>DEXPI XML</summary>
         <pre>{o.xml.replace(/></g, ">\n<")}</pre>

@@ -22,12 +22,14 @@ import { buildDiagram, diagramSvg, diagramXml, type DexpiTrace, type TraceElem, 
 const EQUIP = new Set<string>(DEXPI_EQUIPMENT);
 const PIPING = new Set<string>(DEXPI_PIPING);
 
-function equipmentClass(i: Item): string {
+type Classed = Pick<Item, "category" | "type" | "description" | "dexpi_class">;
+export function equipmentClass(i: Classed): string {
   if (i.dexpi_class && EQUIP.has(i.dexpi_class)) return i.dexpi_class;
   const t = `${i.type} ${i.description ?? ""}`.toLowerCase();
   if (/peristaltic|dosing|diaphragm pump|metering/.test(t)) return "RotaryPump";
   if (/centrifugal/.test(t)) return "CentrifugalPump";
   if (/pump/.test(t)) return "Pump";
+  if (/filling.?machine|filler/.test(`${i.type}`.toLowerCase())) return "PackagingSystem";
   if (/plate.*exchanger|phe/.test(t)) return "PlateHeatExchanger";
   if (/exchanger|cooler|condenser/.test(t)) return "HeatExchanger";
   if (/heater/.test(t)) return "Heater";
@@ -40,7 +42,7 @@ function equipmentClass(i: Item): string {
   return "Vessel";
 }
 
-function pipingClass(i: Item): string {
+export function pipingClass(i: Classed): string {
   if (i.dexpi_class && PIPING.has(i.dexpi_class) && !/OffPageConnector/.test(i.dexpi_class)) return i.dexpi_class;
   const t = `${i.type}`.toLowerCase();
   const table: [RegExp, string][] = [
@@ -49,6 +51,7 @@ function pipingClass(i: Item): string {
     [/control|solenoid|actuated|on.?off|regulat/, "OperatedValve"], [/steam.?trap/, "SteamTrap"], [/hose|flex/, "Hose"],
     [/strainer|filter/, "Strainer"], [/sight/, "SightGlass"], [/reducer/, "PipeReducer"], [/funnel|tundish/, "Funnel"],
     [/rupture|burst/, "RuptureDisc"], [/orifice/, "RestrictionOrifice"], [/flow.?meter|flowmeter/, "VolumeFlowMeasuringElement"],
+    [/clamp/, "ClampedFlangeCoupling"], [/^flange$/, "Flange"], [/flange_(pair|joint|connection|union)/, "FlangedConnection"], [/^cap$/, "BlindFlange"],
   ];
   for (const [re, c] of table) if (re.test(t)) return c;
   return i.category === "valve" ? "StraightwayValve" : "PipeFitting";

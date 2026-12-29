@@ -1,9 +1,12 @@
 import { listParts } from "./store.ts";
 import { chooseSymbol, shapeSvg, symbolLibrary } from "./pipeline/diagram.ts";
+import { equipmentClass, pipingClass } from "./pipeline/dexpi.ts";
+import { OWN_SYMBOLS, type ConnectionPoint } from "./pipeline/symbols.ts";
+import { classAttributes } from "./pipeline/validate.ts";
 
 /**
  * The object library: every symbol we can put on a drawing, with its DEXPI class. Read from
- * reference/dexpi_symbols_2.0.1.json, the same file the DEXPI drawings are made from.
+ * reference/dexpi_symbols_2.0.1.json and pipeline/symbols.ts, the same source the DEXPI drawings are made from.
  */
 export interface LibraryObject {
   id: string;
@@ -17,6 +20,10 @@ export interface LibraryObject {
   box: [number, number, number, number];
   svg: string;
   xml: string;
+  /** where pipes attach; null = not recorded yet */
+  points: ConnectionPoint[] | null;
+  /** attributes DEXPI has for its first class */
+  attributes: string[];
   /** parts in the drawings that get this symbol */
   used: number;
 }
@@ -81,12 +88,15 @@ export async function listObjects(): Promise<LibraryObject[]> {
   const used = new Map<string, number>();
   for (const p of await listParts()) {
     if (p.kind !== "equipment" && p.kind !== "valve" && p.kind !== "component") continue;
-    const s = chooseSymbol(p.dexpi_class ?? "", p.kind === "component" ? "inline" : p.kind);
+    const item = { type: p.type ?? "", description: p.description, dexpi_class: p.dexpi_class, category: p.kind === "component" ? ("piping_component" as const) : p.kind };
+    const s = chooseSymbol(p.kind === "equipment" ? equipmentClass(item) : pipingClass(item), p.kind === "component" ? "inline" : p.kind, p.type);
     used.set(s, (used.get(s) ?? 0) + 1);
   }
   const place = new Map<string, { group: string; name: string; order: number }>();
   let order = 0;
   for (const [group, names] of GROUPS) for (const [key, name] of Object.entries(names)) place.set(key, { group, name, order: order++ });
+  // our own symbols close their group
+  for (const [id, s] of Object.entries(OWN_SYMBOLS)) place.set(id, { group: s.group, name: s.name, order: Math.max(...[...place.values()].filter((p) => p.group === s.group).map((p) => p.order)) + 0.001 });
   const placeOf = (id: string) => place.get(id) ?? place.get(id.replace(/_SHAPE$/, "")) ?? { group: "Overig", name: id.replace(/_SHAPE$/, "").replace(/_/g, " ").toLowerCase(), order: 1e6 };
   return Object.entries(L.symbols)
     .map(([id, s]) => {
@@ -96,12 +106,14 @@ export async function listObjects(): Promise<LibraryObject[]> {
         id,
         name: placeOf(id).name,
         group: placeOf(id).group,
-        food: FOOD.has(id),
+        food: FOOD.has(id) || Boolean(OWN_SYMBOLS[id]?.food),
         classes: classes.get(id) ?? (own ? [{ name: own, quality: "generiek" as const }] : []),
         origin: s.source.startsWith("DEXPI") ? ("dexpi" as const) : ("fts" as const),
         box: [x0, y0, x1 - x0, y1 - y0] as [number, number, number, number],
         svg: shapeSvg(s.xml),
         xml: s.xml,
+        points: OWN_SYMBOLS[id]?.points ?? null,
+        attributes: classAttributes(classes.get(id)?.[0]?.name ?? own ?? ""),
         used: used.get(id) ?? 0,
       };
     })

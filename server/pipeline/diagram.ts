@@ -1,3 +1,4 @@
+import { OWN_SYMBOLS, symbolForType, TERMINAL, TOP_FED, UPRIGHT } from "./symbols.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { ROOT } from "../config.ts";
@@ -83,11 +84,21 @@ function lib(): Lib {
   // ISO 10628 generic valve (bow tie) and a generic in-line item (rectangle)
   own("PID_GENERIC_VALVE_SHAPE", [poly([[-5, -2.5], [5, 2.5], [5, -2.5], [-5, 2.5], [-5, -2.5]])], [-5, -2.5, 5, 2.5]);
   own("PID_GENERIC_INLINE_SHAPE", [poly([[-4, -2], [4, -2], [4, 2], [-4, 2], [-4, -2]])], [-4, -2, 4, 2]);
+  for (const [id, s] of Object.entries(OWN_SYMBOLS)) {
+    LIB.symbols[id] = { bbox: s.bbox, source: "pid-to-dexpi (own)", xml: s.xml };
+    for (const [cls, quality] of s.classes) {
+      const key = Object.keys(LIB.dexpi_class_symbols).find((k) => k.endsWith(`.${cls}`)) ?? `Plant.${cls}`;
+      (LIB.dexpi_class_symbols[key] ??= []).push({ symbol: id, quality });
+    }
+  }
   return LIB;
 }
 
-export function chooseSymbol(cls: string, fallback: "equipment" | "valve" | "inline"): string {
+/** The symbol for a class; `type` is what was read, and tells kinds apart that share a class. */
+export function chooseSymbol(cls: string, fallback: "equipment" | "valve" | "inline", type?: string | null): string {
   const L = lib();
+  const byType = symbolForType(fallback, cls, type);
+  if (byType) return byType;
   if (L.class_symbol[cls]) return L.class_symbol[cls];
   const sc0 = L.studio.dexpi_class[cls];
   const sc = sc0 ? (L.studio.aliases[sc0] ?? sc0) : null;
@@ -509,7 +520,7 @@ export function buildDiagram(model: DrawingModel, trace: DexpiTrace, routers?: M
   for (const it of model.items.filter((i) => i.category === "equipment")) {
     const r = rect(it)!;
     const cls = trace.equipment.find((e) => e.id === it.id)?.cls ?? "*";
-    const shape = chooseSymbol(cls, "equipment");
+    const shape = chooseSymbol(cls, "equipment", it.type);
     const g: G[] = [
       stat(fit(shape, r)),
       // untagged equipment: show what it is (the TagName attribute holds an internal id)
@@ -537,14 +548,33 @@ export function buildDiagram(model: DrawingModel, trace: DexpiTrace, routers?: M
           const a = nodePos.get(e.n1)!, b = nodePos.get(e.n2)!;
           const c: Pt = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
           const u = compDir.get(e.id) ?? [1, 0];
-          const shape = chooseSymbol(e.cls, it.category === "valve" ? "valve" : "inline");
-          const [x0, , x1] = L.symbols[shape].bbox;
+          const shape = chooseSymbol(e.cls, it.category === "valve" ? "valve" : "inline", it.type);
+          const [x0, y0, x1, y1] = L.symbols[shape].bbox;
           const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
-          const sc = len / Math.max(x1 - x0, 1);
-          const rot = (u[0] ? 0 : 90) + (u[0] < 0 || u[1] < 0 ? 180 : 0);
-          const sub: G[] = [...pnp(e.n1), ...pnp(e.n2), stat(use(shape, c, rot, sc))];
+          let sc = len / Math.max(x1 - x0, 1);
+          let rot = (u[0] ? 0 : 90) + (u[0] < 0 || u[1] < 0 ? 180 : 0);
+          if (UPRIGHT.has(shape)) rot %= 180;
+          let at = c;
+          if (TERMINAL.has(shape)) {
+            // the pipe ends in it: its one connection point goes on the end of the pipe, facing it
+            const k = l.elems.indexOf(e);
+            const atStart = !known(l, k, -1) && !!known(l, k, 1);
+            const alone = !known(l, k, -1) && !known(l, k, 1);
+            const top = TOP_FED.has(shape);
+            sc = len / Math.max(top ? y1 - y0 : Math.max(x1 - x0, y1 - y0), 1);
+            // on no pipe: as gravity has it, a funnel or spray down, a vent up
+            const down: Pt = [0, shape === "PID_VENT_SHAPE" ? -1 : 1];
+            if (alone) rot = down[1] * 90;
+            rot += (atStart ? 180 : 0) - (top ? 90 : 0);
+            const r = (rot * Math.PI) / 180, [ex, ey] = top ? [0, y0 * sc] : [x0 * sc, 0];
+            const end: Pt = alone ? [c[0], c[1] - (down[1] * len) / 2] : atStart ? b : a;
+            at = [end[0] - (ex * Math.cos(r) - ey * Math.sin(r)), end[1] - (ex * Math.sin(r) + ey * Math.cos(r))];
+          }
+          const sub: G[] = [...pnp(e.n1), ...pnp(e.n2), stat(use(shape, at, rot, sc))];
           if (it.tag) {
-            const lp: Pt = u[1] ? [c[0] + 2.4, c[1]] : [c[0], c[1] - 2.6];
+            // clear of a handwheel or bonnet, which stands above the pipe, or right of it
+            const top = UPRIGHT.has(shape) ? -y0 * sc : 0;
+            const lp: Pt = u[1] ? [c[0] + Math.max(2.4, top + 0.6), c[1]] : [c[0], c[1] - Math.max(2.6, top + 1)];
             sub.push(label("ValveLabel", text(lp, it.tag, 1.3, u[1] ? "LeftCenter" : "CenterCenter", e.hasNumber ? [{ attr: "PipingComponentNumber", obj: e.id }] : undefined)));
           }
           g.push(rg(e.id, sub));
@@ -560,7 +590,9 @@ export function buildDiagram(model: DrawingModel, trace: DexpiTrace, routers?: M
           const shape = e.inlet ? "ARROW_FOR_INLET_OF_ESSENTIAL_SUBSTANCES_SHAPE" : "ARROW_FOR_OUTLET_OF_ESSENTIAL_SUBSTANCES_SHAPE";
           let desc = [it.description, it.service].filter(Boolean).join(" — ");
           desc = short(desc, 24);
-          const sub: G[] = [...pnp(e.node), stat(use(shape, p, rot, 0.45))];
+          // a drain into a funnel is read as a connector: draw the funnel the page shows
+          const funnel = !e.inlet && /funnel|tundish/i.test(it.type);
+          const sub: G[] = [...pnp(e.node), stat(funnel ? use("PID_DRAIN_FUNNEL_SHAPE", p, rot, 0.56) : use(shape, p, rot, 0.45))];
           if (it.tag) sub.push(label("OffPageConnectorNumberLabel", text([p[0], p[1] - 3.2], it.tag, 1.6, "CenterCenter", [{ attr: "PipeConnectorNumber", obj: e.id }])));
           if (desc) sub.push(label("OffPageConnectorDescriptionLabel", text([p[0], p[1] + 3.4], desc, 1.2)));
           g.push(rg(e.id, sub));
@@ -885,9 +917,9 @@ export function shapeSvg(xml: string): string {
     const fill = prop(p, "FillStyle")?.kids[0]?.attrs.data?.endsWith("Solid") ? st.c : "none";
     const attrs = `stroke="${st.c}" stroke-width="${st.w}" fill="${fill}"${st.dash}`;
     const type = p.attrs.type;
-    if (type === "Core/Diagram.PolyLine") {
+    if (type === "Core/Diagram.PolyLine" || type === "Core/Diagram.Polygon") {
       const pts = (prop(p, "Points")?.kids ?? []).map(ptOf);
-      out.push(`<polyline points="${pts.map((q) => q.join(",")).join(" ")}" ${attrs}/>`);
+      out.push(`<${type.endsWith("Polygon") ? "polygon" : "polyline"} points="${pts.map((q) => q.join(",")).join(" ")}" ${attrs}/>`);
     } else if (type === "Core/Diagram.Ellipse" || type === "Core/Diagram.EllipseArc") {
       const [cx, cy] = ptOf(prop(p, "Center")!.kids[0]);
       const rx = numOf(prop(p, "HorizontalSemiAxis")), ry = numOf(prop(p, "VerticalSemiAxis"));
