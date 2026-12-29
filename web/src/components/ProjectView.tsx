@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { api, type ProjectDetail, type RunState } from "../api";
-import { StatusDot } from "../App";
+import { api, type ProjectDetail, type RunState, type Validation } from "../api";
+import { StatusDot } from "./PdfWorkspace";
 import PipelineGraph from "./PipelineGraph";
 import ReviewView from "./ReviewView";
 import TablesView from "./TablesView";
@@ -181,6 +181,7 @@ export default function ProjectView({ project, onChange }: { project: string; on
                   <figcaption className="small muted">Tekeninglaag zoals die in het DEXPI-bestand staat (klik om te vergroten).</figcaption>
                 </figure>
               )}
+              <DexpiCheck v={d.dexpi.validation} />
               <div className="cards">
                 {Object.entries(d.dexpi.stats).map(([k, v]) => (
                   <Stat key={k} label={k.replace(/_/g, " ")} value={v} />
@@ -252,5 +253,26 @@ function Stat({ label, value, sub }: { label: string; value: unknown; sub?: stri
       <div className="big">{value === undefined || value === null ? "—" : String(value)}</div>
       {sub && <div className="small muted">{sub}</div>}
     </div>
+  );
+}
+
+/** Result of the check against the official DEXPI schema and metamodel. */
+function DexpiCheck({ v }: { v?: Validation }) {
+  if (!v) return <p className="muted">Nog niet gecontroleerd tegen de DEXPI-standaard; bouw het bestand opnieuw op met npm run redexpi.</p>;
+  const errors = [...(v.schema ?? []), ...v.model];
+  return (
+    <>
+      <p className={errors.length ? "bad" : "ok"}>
+        {errors.length ? `${errors.length} fouten tegen de DEXPI 2.0.1-standaard.` : v.schema ? "Geldig volgens DEXPI 2.0.1: schema, klassen en verwijzingen." : "Klassen en verwijzingen kloppen met DEXPI 2.0.1."}
+      </p>
+      {!v.schema && <p className="small muted">Het XML-schema is niet gecontroleerd: xmllint ontbreekt op deze computer.</p>}
+      {errors.length > 0 && (
+        <ul className="issues">
+          {errors.slice(0, 50).map((e, k) => (
+            <li key={k}>{e}</li>
+          ))}
+        </ul>
+      )}
+    </>
   );
 }

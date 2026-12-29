@@ -3,7 +3,9 @@ import type { Answer, DrawingModel, Profile, ProjectSummary, RunSettings, RunSta
 import type { AnswerKey, Score } from "../../server/pipeline/answerkey";
 import type { RunInfo } from "../../server/pipeline/runs";
 import type { Decision, ReviewPoint } from "../../server/pipeline/review";
-export type { RunInfo };
+import type { DexpiDocument } from "../../server/store";
+import type { Validation } from "../../server/pipeline/validate";
+export type { DexpiDocument, RunInfo, Validation };
 export interface Review {
   points: ReviewPoint[];
   decisions: Record<string, Decision>;
@@ -25,7 +27,7 @@ export interface ProjectDetail {
   profile: Profile | null;
   answer: Answer | null;
   model: DrawingModel | null;
-  dexpi: { stats: Record<string, number>; warnings: string[] } | null;
+  dexpi: { stats: Record<string, number>; warnings: string[]; validation?: Validation } | null;
   overlay: Overlay | null;
   files: { path: string; bytes: number }[];
   runs: RunInfo[];
@@ -39,6 +41,7 @@ async function j<T>(r: Response): Promise<T> {
 export const api = {
   health: () => fetch("/api/health").then((r) => j<{ ok: boolean; model: string; api_key: boolean }>(r)),
   inputs: () => fetch("/api/inputs").then((r) => j<{ file: string; bytes: number; project: string }[]>(r)),
+  documents: () => fetch("/api/documents").then((r) => j<DexpiDocument[]>(r)),
   projects: () => fetch("/api/projects").then((r) => j<ProjectSummary[]>(r)),
   project: (p: string) => fetch(`/api/projects/${encodeURIComponent(p)}`).then((r) => j<ProjectDetail>(r)),
   table: (p: string, t: string) =>

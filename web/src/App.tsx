@@ -1,100 +1,85 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, type ProjectSummary } from "./api";
-import NewRun from "./components/NewRun";
-import ProjectView from "./components/ProjectView";
+import { api, type DexpiDocument } from "./api";
+import { findConnection, routeName, type Connection } from "./connections";
+import ConnectionPage from "./components/ConnectionPage";
+import Dashboard from "./components/Dashboard";
+import PdfWorkspace from "./components/PdfWorkspace";
+import SuiteHeader from "./components/SuiteHeader";
+
+/** ?p=<project> opens a drawing in PDF → DEXPI, ?app=<app>&dir=<in|out> a route, nothing the dashboard; ?d= is the chosen DEXPI file. */
+const readUrl = () => new URLSearchParams(location.search);
 
 export default function App() {
-  const [projects, setProjects] = useState<ProjectSummary[]>([]);
-  const [selected, setSelected] = useState<string | null>(() => new URLSearchParams(location.search).get("p"));
+  const [url, setUrl] = useState(readUrl);
+  const [documents, setDocuments] = useState<DexpiDocument[] | null>(null);
   const [health, setHealth] = useState<{ model: string; api_key: boolean } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const refresh = useCallback(() => {
-    api.projects().then(setProjects).catch((e) => setError(String(e.message ?? e)));
+  const go = useCallback((params: Record<string, string | null>, replace = false) => {
+    const next = new URLSearchParams(Object.entries(params).filter((e): e is [string, string] => Boolean(e[1])));
+    const q = next.toString();
+    history[replace ? "replaceState" : "pushState"](null, "", q ? `?${q}` : location.pathname);
+    setUrl(next);
+  }, []);
+
+  const project = url.get("p");
+  const chosen = url.get("d");
+  const connection = project ? findConnection("pdf", "in") : findConnection(url.get("app"), url.get("dir"));
+  const inPdf = connection?.app === "pdf" && connection.direction === "in";
+
+  useEffect(() => {
+    const back = () => setUrl(readUrl());
+    addEventListener("popstate", back);
+    api.health().then(setHealth).catch(() => setError("Server niet bereikbaar — draait `npm run dev`?"));
+    return () => removeEventListener("popstate", back);
   }, []);
 
   useEffect(() => {
-    refresh();
-    api.health().then(setHealth).catch(() => setError("Server niet bereikbaar — draait `npm run dev`?"));
-    const t = setInterval(refresh, 5000);
-    return () => clearInterval(t);
-  }, [refresh]);
+    if (inPdf) return;
+    const load = () => api.documents().then(setDocuments).catch((e) => setError(String(e.message ?? e)));
+    load();
+    addEventListener("focus", load);
+    return () => removeEventListener("focus", load);
+  }, [inPdf]);
 
-  const select = (p: string) => {
-    setSelected(p);
-    history.replaceState(null, "", `?p=${encodeURIComponent(p)}`);
-  };
+  const open = (c: Connection) => go({ app: c.app, dir: c.direction, d: chosen });
 
   return (
     <div className="app">
-      <header className="topbar">
-        <div className="brand">
-          <span className="logo">P&amp;ID</span>
-          <span>→ DEXPI</span>
-          <span className="muted small">PDF-tekening naar DEXPI 2.0.1, tabellen en database</span>
-        </div>
-        <div className="small muted">
-          {health ? (
-            <>
-              model <code>{health.model}</code> · API-sleutel {health.api_key ? <span className="ok">gevonden</span> : <span className="bad">ontbreekt</span>}
-            </>
-          ) : (
-            "…"
-          )}
-        </div>
-      </header>
+      <SuiteHeader
+        onHome={() => go({ d: chosen ?? project })}
+        actions={
+          inPdf && health ? (
+            <span className="small muted header-status">
+              <span>{health.model} · </span>API-sleutel {health.api_key ? <span className="ok">gevonden</span> : <span className="bad">ontbreekt</span>}
+            </span>
+          ) : null
+        }
+      >
+        {connection ? (
+          <>
+            <button className="linklike" onClick={() => go({ d: chosen ?? project })}>
+              Dashboard
+            </button>
+            <span className="muted">/</span>
+            <strong className="ellipsis">{routeName(connection)}</strong>
+          </>
+        ) : (
+          <strong>Dashboard</strong>
+        )}
+      </SuiteHeader>
       {error && (
         <div className="banner" onClick={() => setError(null)}>
           {error}
         </div>
       )}
-      <div className="layout">
-        <aside className="sidebar">
-          <NewRun
-            onStarted={(p) => {
-              refresh();
-              select(p);
-            }}
-          />
-          <h3 className="section-title">Projecten</h3>
-          {projects.length === 0 && <p className="muted small">Nog geen projecten in output/.</p>}
-          <ul className="projects">
-            {projects.map((p) => (
-              <li key={p.project} className={p.project === selected ? "active" : ""} onClick={() => select(p.project)}>
-                <div className="row between">
-                  <strong className="ellipsis">{p.answer?.drawing_number ?? p.project}</strong>
-                  <StatusDot status={p.status} />
-                </div>
-                <div className="small muted ellipsis">{p.answer?.drawing_title ?? p.source}</div>
-                {p.answer && (
-                  <div className="small muted">
-                    {p.answer.equipment_count} eq · {p.answer.instrument_count} instr · {p.answer.valve_count} kleppen · {p.answer.line_count} lijnen
-                  </div>
-                )}
-              </li>
-            ))}
-          </ul>
-        </aside>
-        <main className="main">
-          {selected ? (
-            <ProjectView key={selected} project={selected} onChange={refresh} />
-          ) : (
-            <div className="empty">
-              <h2>Kies een P&amp;ID</h2>
-              <p className="muted">
-                Start links een run op een PDF uit <code>input/</code> of upload een nieuwe tekening. De pipeline leest de tekening in tegels met Claude,
-                controleert het resultaat, volgt de leidingen en schrijft per project naar <code>output/&lt;project&gt;/</code>: DEXPI-XML, CSV-tabellen,
-                een SQLite-database en het antwoord in de vaste vorm.
-              </p>
-            </div>
-          )}
-        </main>
-      </div>
+      {!connection ? (
+        <Dashboard documents={documents} chosen={chosen} onChoose={(d) => go({ d }, true)} onOpen={(p) => go({ p })} onConnection={open} />
+      ) : inPdf ? (
+        <PdfWorkspace selected={project} onSelect={(p) => go({ p }, true)} onError={setError} />
+      ) : (
+        <ConnectionPage c={connection} documents={documents} chosen={chosen} onChoose={(d) => go({ app: connection.app, dir: connection.direction, d }, true)} />
+      )}
     </div>
   );
-}
-
-export function StatusDot({ status }: { status: string }) {
-  const label = { running: "bezig", done: "klaar", failed: "mislukt", unknown: "?" }[status] ?? status;
-  return <span className={`status status-${status}`}>{label}</span>;
 }

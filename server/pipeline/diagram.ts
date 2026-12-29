@@ -4,7 +4,7 @@ import { ROOT } from "../config.ts";
 import type { BBox, DrawingModel, Item } from "../types.ts";
 import { esc } from "./xml.ts";
 import type { PageRouter, RouteEnd } from "./router.ts";
-import { bool, color, comps, data, dbl, enumRef, nn, obj, point, ref, str, stroke, type Node } from "./xmlnode.ts";
+import { bool, color, comps, data, dbl, dexpiId, enumRef, nn, obj, point, ref, str, stroke, type Node } from "./xmlnode.ts";
 
 /**
  * DEXPI 2.0.1 drawing layer (Core/Diagram) placed on the positions read from the PDF.
@@ -769,7 +769,7 @@ export function diagramXml(d: ReturnType<typeof buildDiagram>) {
     str("Name", d.name),
     ref("Represents", "PlantModel1"),
   ]));
-  const shapes = [...d.usedShapes].sort().map((s) => L.symbols[s].xml.replace('<Object type="Core/Diagram.Shape">', `<Object id="SYM.${s}" type="Core/Diagram.Shape">`));
+  const shapes = [...d.usedShapes].sort().map((s) => L.symbols[s].xml.replace('<Object type="Core/Diagram.Shape">', `<Object id="${dexpiId(`SYM.${s}`)}" type="Core/Diagram.Shape">`));
   const catalogue = obj("Core/Diagram.ShapeCatalogue", null, nn([
     str("Name", `pid-to-dexpi symbols — ${L.license}`),
     comps("Shapes", shapes),

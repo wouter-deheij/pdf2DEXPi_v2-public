@@ -12,6 +12,8 @@ export interface Measure {
   routed: number | null;
   routes: number | null;
   noPath: number | null;
+  /** errors against the DEXPI metamodel and in ids */
+  dexpiErrors?: number;
   error?: string;
 }
 
@@ -25,6 +27,8 @@ const { RunContext } = await mod("context.ts");
 const { buildDexpi, pageRouters } = await mod("dexpi.ts");
 const { overlayScore } = await mod("overlay.ts");
 const { judge } = await mod("run.ts");
+// the same check for both sides: the one of the working tree
+const { validateDexpi } = await import(path.join(DATA, "server", "pipeline", "validate.ts"));
 
 const root = path.join(DATA, "output");
 const res: Record<string, Measure> = {};
@@ -39,7 +43,7 @@ for (const project of fs.readdirSync(root).sort()) {
     const silent = { value: () => {} };
     const ctx = Object.create(new RunContext(dir, st.settings, st), { writeJSON: silent, writeText: silent, log: silent });
     await judge(ctx, model, pages); // the vector pass, as a run does it
-    const { svg, warnings } = buildDexpi(model, project, "ab", pageRouters(ctx, model));
+    const { xml, svg, warnings } = buildDexpi(model, project, "ab", pageRouters(ctx, model));
     const o = await overlayScore(ctx, model, svg);
     if (!o.vector) continue; // raster drawings have no overlay score
     const w: string = warnings.find((x: string) => x.includes("drawn along their PDF route")) ?? "";
@@ -51,6 +55,7 @@ for (const project of fs.readdirSync(root).sort()) {
       routed: m ? +m[1] : null,
       routes: m ? +m[2] : null,
       noPath: m ? +(w.match(/no-path (\d+)/)?.[1] ?? 0) : null,
+      dexpiErrors: validateDexpi(xml, false).model.length + [...xml.matchAll(/ id="([^"]+)"/g)].filter((x) => !/^[A-Za-z_][A-Za-z_0-9]*$/.test(x[1])).length,
     };
   } catch (e) {
     res[project] = { precision: null, pipeRecall: null, signalRecall: null, routed: null, routes: null, noPath: null, error: String((e as Error).message ?? e).slice(0, 200) };

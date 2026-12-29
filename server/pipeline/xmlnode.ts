@@ -1,9 +1,33 @@
 import { esc } from "./xml.ts";
 
+/**
+ * An id as DEXPI allows it (letters, digits and underscores, no digit first), still readable and
+ * reversible, so two ids never become one: "-" is written "__", "." is written "___", anything else
+ * (and any of these where that would be ambiguous) as its code, "_x2F_". P-101.N1 → P__101___N1.
+ */
+export function dexpiId(id: string): string {
+  const chars = [...id];
+  const plain = (c: string | undefined) => c !== undefined && /[A-Za-z0-9]/.test(c);
+  return chars
+    .map((c, k) => {
+      const prev = chars[k - 1], next = chars[k + 1];
+      if (plain(c) && (k > 0 || !/\d/.test(c))) return c;
+      const alone = plain(prev) && plain(next); // no other special character beside it
+      if (c === "_" && (alone || (k === 0 && plain(next)) || (next === undefined && plain(prev))) && next !== "x") return "_";
+      if (c === "-" && alone) return "__";
+      if (c === "." && alone) return "___";
+      return `_x${c.codePointAt(0)!.toString(16).toUpperCase()}_`;
+    })
+    .join("");
+}
+/** The id that dexpiId was given. */
+export const fromDexpiId = (id: string) =>
+  id.replace(/_x([0-9A-F]+)_|___|__/g, (m, hex) => (hex ? String.fromCodePoint(parseInt(hex, 16)) : m === "___" ? "." : "-"));
+
 // ---------- tiny XML builder ----------
 export type Node = { open: string; children: (Node | string)[]; close: string } | string;
 export const obj = (type: string, id: string | null, children: (Node | string)[]): Node => ({
-  open: `<Object${id ? ` id="${esc(id)}"` : ""} type="${type}">`,
+  open: `<Object${id ? ` id="${dexpiId(id)}"` : ""} type="${type}">`,
   children,
   close: "</Object>",
 });
@@ -37,7 +61,7 @@ export const mls = (prop: string, v: string | null | undefined): Node | null =>
     : null;
 export const ref = (prop: string, ...ids: (string | null | undefined)[]) => {
   const list = ids.filter(Boolean) as string[];
-  return list.length ? `<References objects="${list.map((i) => `#${esc(i)}`).join(" ")}" property="${prop}"/>` : null;
+  return list.length ? `<References objects="${list.map((i) => `#${dexpiId(i)}`).join(" ")}" property="${prop}"/>` : null;
 };
 export const nn = <T,>(xs: (T | null | undefined)[]) => xs.filter((x): x is T => x != null);
 

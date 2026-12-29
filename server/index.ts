@@ -11,6 +11,7 @@ import { correctionIssues } from "./pipeline/correct.ts";
 import { decide, reviewPoints } from "./pipeline/review.ts";
 import { RUNS_DIR, activateRun, listRuns, rerunGuidance } from "./pipeline/runs.ts";
 import { catalogFromProject } from "./pipeline/tabulate.ts";
+import { listDocuments } from "./store.ts";
 
 fs.mkdirSync(INPUT_DIR, { recursive: true });
 fs.mkdirSync(OUTPUT_DIR, { recursive: true });
@@ -62,6 +63,11 @@ const upload = multer({
 app.post("/api/upload", upload.single("drawing"), (req, res) => {
   if (!req.file) return void res.status(400).json({ error: "Only PDF/PNG/JPG/TIFF files are accepted" });
   res.json({ file: req.file.filename, project: projectName(req.file.filename) });
+});
+
+// ---- DEXPI documents (the dashboard) ----
+app.get("/api/documents", async (_req, res) => {
+  res.json(await listDocuments());
 });
 
 // ---- projects ----

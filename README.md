@@ -10,7 +10,7 @@ export ANTHROPIC_API_KEY=sk-ant-...   # of `ant auth login`
 npm run dev
 ```
 
-Open <http://localhost:5173>. Kies links een PDF uit `input/` (of sleep een nieuwe erin), kies de instellingen en klik **Start pipeline**. De voortgang loopt live mee in de stappenbalk.
+Open <http://localhost:5173>. Je komt op het dashboard; klik **PDF → DEXPI**. Kies links een PDF uit `input/` (of sleep een nieuwe erin), kies de instellingen en klik **Start pipeline**. De voortgang loopt live mee in de stappenbalk.
 
 Zonder UI (bijvoorbeeld voor een batch):
 
@@ -21,6 +21,23 @@ npm run pipeline -- input/R9-001.pdf --depth verified --effort medium
 Productie-build: `npm run build && npm start` → <http://localhost:5175>.
 
 De server is alleen vanaf deze computer te bereiken (hij luistert op `127.0.0.1` en weigert verzoeken die van een andere website komen). Er zit geen login op, dus zet hem niet open naar het netwerk.
+
+## Dashboard
+
+De DEXPI-bestanden staan in het midden, met links de routes naar DEXPI en rechts de routes eruit. Kies een bestand en klik rechts waar het naartoe moet; **Openen** toont het project, **XML** downloadt het DEXPI-bestand.
+
+| route | stand |
+|---|---|
+| PDF → DEXPI | werkt (de rest van dit document) |
+| DEXPI → PDF | nog niet gebouwd |
+| Visio (.vsdx) → DEXPI en terug | nog niet gebouwd |
+| AutoCAD (2D, eerst DXF) → DEXPI en terug | nog niet gebouwd |
+
+De routes staan in `web/src/connections.ts`. De lijst met DEXPI-bestanden komt uit `server/store.ts`: nu de projectmappen in `output/`, later een database op afstand.
+
+### Vormgeving: FTS Engineering Suite
+
+De app wordt onderdeel van de FTS Engineering Suite (werknaam `dexpi.fts-suite.nl`) en ziet er daarom uit als FlowBite, BioFlow en de andere Suite-apps: de bovenbalk van 48 px met logo en appmenu, donker als standaard en licht als keuze. De kleuren, maten en het lettertype staan bovenaan `web/src/styles.css`, overgenomen uit `tokens.css` en `workspace-tokens.css` van de Suite; de balk staat in `web/src/components/SuiteHeader.tsx`. De tekening zelf blijft in beide thema's zwart op wit. Openbare pagina's van de Suite zijn licht, met een andere menubalk; die zijn hier nog niet.
 
 ## Controleren op de tekening
 
@@ -41,7 +58,7 @@ De tab **Controle** toont de tekening met rechts een lijst van twijfelpunten: op
 | vector (in digitize/connect) | uit een CAD-PDF de exacte lijnen en (waar aanwezig) de echte tekst halen (`pdftocairo -svg`, `pdftotext -bbox`); lijnen samenvoegen tot *netten*, geknipt bij elk symbool, met herkende stippellijnen en overbrugde onderbrekingen (kruisingen, lijnlabels, stroompijlen). Echte PDF-woorden vervangen OCR. Bij een scan doet deze laag niets | `work/nets_p*.json`, `work/nets_p*.png` |
 | connect | leidingen volgen (van/naar, componenten in stroomvolgorde, aftakkingen) en instrumentkoppelingen | `drawing.model.json` |
 | tabulate | tabellen equipment, instruments, valves, piping_components, off_page_connectors, lines, line_components, signals (met `basis` en `via`), signal_lines, unresolved | `tables/*.csv`, `database/pid.sqlite`, `output/_catalog.sqlite` |
-| dexpi | DEXPI 2.0.1 (Core/Plant + Core/Diagram-tekeninglaag): apparatuur met nozzles, PipingNetworkSystems/Segments/Pipes met PipeTees, off-page connectors, instrumentfuncties, lussen, actuating systems; zelfcontrole op ids en referenties | `<project>.dexpi.xml`, `<project>.dexpi.svg`, `dexpi_report.json` |
+| dexpi | DEXPI 2.0.1 (Core/Plant + Core/Diagram-tekeninglaag): apparatuur met nozzles, PipingNetworkSystems/Segments/Pipes met PipeTees, off-page connectors, instrumentfuncties, lussen, actuating systems; controle op ids, het officiële schema en alle klassen | `<project>.dexpi.xml`, `<project>.dexpi.svg`, `dexpi_report.json` |
 | report | antwoord in de vaste vorm van de playbook + leesbaar rapport | `drawing.answer.json`, `report.md` |
 
 `output/_catalog.sqlite` bevat dezelfde tabellen voor alle projecten, met een kolom `project`.
@@ -91,9 +108,12 @@ Het model leest dezelfde tekening niet twee keer precies hetzelfde. Daarom wordt
 - Het resultaat is een digitalisering voor early engineering, geen ontwerpvrijgave. Controleer altijd tegen de bron-PDF; de tab *Controle* legt elk gelezen item als kader over het blad.
 - De DEXPI-export bevat het procesmodel én een tekeninglaag (`Core/Diagram`): elk symbool staat op zijn plek uit de PDF, leidingen zijn orthogonaal getrokken tussen de knooppunten (hoogstens één knik). Het leidingverloop volgt dus niet exact de bron. Een SVG-voorbeeld (`<project>.dexpi.svg`) staat op het DEXPI-tabblad.
 - Symbolen komen uit `reference/dexpi_symbols_2.0.1.json`: de DEXPI 2.0.1-referentiesymbolen (© DEXPI e.V., CC BY 4.0) plus de FlowBite-symbolen, overgenomen uit `FlowBite_DEXPI_v1` (daar niets aangepast).
+- **Geldig DEXPI: `npm run validate`.** Elk bestand wordt bij het schrijven gecontroleerd tegen de officiële DEXPI 2.0.1-specificatie (`reference/dexpi-2.0.1/`): het XML-schema (met `xmllint`, standaard op macOS; ontbreekt dat, dan meldt de app dat dit deel niet is gecontroleerd) en alle klassen, eigenschappen, aantallen en verwijzingen. De uitslag staat in het dashboard en op het DEXPI-tabblad. Het commando controleert alle opgeslagen bestanden, of één: `npm run validate -- <project of bestand.xml>` (`-v` toont elke fout).
+  - DEXPI staat in een id alleen letters, cijfers en `_` toe. Daarom staat `P-101.N1` in het bestand als `P__101___N1` (`dexpiId` in `xmlnode.ts`, omkeerbaar met `fromDexpiId`). De tag zelf blijft ongewijzigd.
+  - Geldig betekent dat de vorm klopt, niet dat elk item van de tekening erin staat.
 - **A/B-check na een codewijziging: `npm run ab`.** Meet alle projecten twee keer, met de code in de werkmap en met de code van een git-commit (standaard `HEAD`). Beide doen dat op dezelfde opgeslagen runs, in het geheugen, zonder iets weg te schrijven en zonder model-calls (ca. 30 s).
   - De tabel toont per project *op de PDF*, *leiding gevolgd*, *signaal*, Δfit, gerouteerde paren en `no-path`.
-  - Stopt met foutcode 1 als een project meer dan de afrondingsmarge (0,05 procentpunt) achteruitgaat op fit of signaal, of niet meer draait.
+  - Stopt met foutcode 1 als een project meer dan de afrondingsmarge (0,05 procentpunt) achteruitgaat op fit of signaal, meer fouten tegen de DEXPI-klassen krijgt, of niet meer draait.
   - Varianten: `npm run ab -- main~3` (tegen een oudere commit) en `npm run ab -- HEAD R9 PID024` (alleen die projecten).
   - Zo blijft "de code mag niet slechter worden" een vaste controle. Gebruik: wijzigen → `npm run ab` → pas committen als er geen ✗ staat → daarna `npm run redexpi` op de projecten die ✓ beter laten zien.
 - **Verliesanalyse: `npm run loss`.** Laat zien waar de overlay-punten verloren gaan (alle projecten, in het geheugen, ca. 30 s; `npm run loss -- R9 -v` toont per oorzaak de grootste gevallen met plek en items).

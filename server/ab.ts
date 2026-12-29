@@ -6,7 +6,8 @@
 //   npm run ab -- HEAD R9 PID024    only projects whose name starts with R9 or PID024
 //
 // Exit code 1 when any project gets worse by more than the rounding slack (0.05 percentage point
-// on fit = (on the PDF + pipe followed) / 2, or on signal recall), or a project fails to run.
+// on fit = (on the PDF + pipe followed) / 2, or on signal recall), has more errors against the DEXPI
+// metamodel, or a project fails to run.
 import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -49,7 +50,7 @@ try {
     const fa = fit(a), fb = fit(b);
     const dfit = fa != null && fb != null ? fb - fa : null;
     const dsig = a?.signalRecall != null && b?.signalRecall != null ? b.signalRecall - a.signalRecall : 0;
-    const bad = !!b?.error || !b || (dfit != null && dfit < -SLACK) || dsig < -SLACK;
+    const bad = !!b?.error || !b || (dfit != null && dfit < -SLACK) || dsig < -SLACK || (b?.dexpiErrors ?? 0) > (a?.dexpiErrors ?? 0);
     const good = !bad && ((dfit ?? 0) > SLACK || dsig > SLACK);
     if (bad) worse++;
     if (good) better++;
@@ -61,6 +62,7 @@ try {
       "Δfit": dfit == null ? "—" : (100 * dfit).toFixed(2),
       routes: `${a?.routed ?? "—"}/${a?.routes ?? "—"} → ${b?.routed ?? "—"}/${b?.routes ?? "—"}`,
       "no-path": `${a?.noPath ?? "—"} → ${b?.noPath ?? "—"}`,
+      "DEXPI-fouten": `${a?.dexpiErrors ?? "—"} → ${b?.dexpiErrors ?? "—"}`,
       "": bad ? "✗ slechter" : good ? "✓ beter" : "",
     });
     if (b?.error) console.error(`${p}: ${b.error}`);

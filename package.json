@@ -12,6 +12,7 @@
     "start": "tsx server/index.ts",
     "pipeline": "tsx server/cli.ts",
     "typecheck": "tsc --noEmit",
+    "validate": "tsx server/validate.ts",
     "redexpi": "tsx server/redexpi.ts",
     "recheck": "tsx server/recheck.ts",
     "reconnect": "tsx server/reconnect.ts",

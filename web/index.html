@@ -1,9 +1,14 @@
 <!doctype html>
-<html lang="nl">
+<html lang="nl" data-theme="dark">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>P&amp;ID → DEXPI</title>
+    <title>DEXPI | FTS Engineering Suite</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <script>
+      // before the first paint, so a light choice does not flash dark
+      try { if (localStorage.getItem("fts-workspace-theme") === "light") document.documentElement.dataset.theme = "light"; } catch {}
+    </script>
   </head>
   <body>
     <div id="root"></div>

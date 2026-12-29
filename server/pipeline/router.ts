@@ -559,7 +559,8 @@ export function buildRouter(nets: Net[], boxes: BBox[], W: number, apparatus: BB
       const path: number[] = [];
       for (let k = best; k !== -1; k = prev.get(k)!) path.unshift(k);
       const pts: Pt[] = [...("p" in from ? [s.q] : []), ...path.map((k) => nodes[k])];
-      return pts.length >= 2 ? straighten(pts) : null;
+      const line = pts.length >= 2 ? straighten(pts) : pts;
+      return line.length >= 2 ? line : null; // a stretch of no length is no line
     },
   };
   return r;

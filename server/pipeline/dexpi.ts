@@ -1,6 +1,7 @@
 import type { BBox, DrawingModel, Endpoint, Item, Line } from "../types.ts";
 import type { RunContext } from "./context.ts";
 import { esc } from "./xml.ts";
+import { validateDexpi, validationErrors } from "./validate.ts";
 import { safeId, splitInstrumentTag } from "./merge.ts";
 import { DEXPI_EQUIPMENT, DEXPI_PIPING } from "./prompts.ts";
 
@@ -11,7 +12,7 @@ import { DEXPI_EQUIPMENT, DEXPI_PIPING } from "./prompts.ts";
  * The Core/Diagram drawing layer (positions from the PDF) is built in diagram.ts from a trace of this builder.
  */
 
-import { obj, comps, str, mls, ref, nn, render, enumRef, type Node } from "./xmlnode.ts";
+import { obj, comps, str, mls, ref, nn, render, enumRef, dexpiId, type Node } from "./xmlnode.ts";
 import { buildRouter, panelFrame, type PageRouter } from "./router.ts";
 import { computeNets, pipeWidth } from "./vectorlayer.ts";
 import type { Net } from "./nets.ts";
@@ -301,6 +302,9 @@ function buildOnce(model: DrawingModel, project: string, origin: string, skipBra
       return id ? model.open_pipes?.find((o) => o.line === l.id && o.side === side && o.item === id) : undefined;
     };
     const openFrom = openAt("from"), openTo = openAt("to");
+    // DEXPI lets a pipe start only at an inlet connector and end only at an outlet one; a pipe drawn on
+    // past a connector (a tie-in) keeps its node as the join
+    const connectorSide = (s: Seq) => (s.tr.kind === "opc" ? (s.tr.inlet ? "source" : "target") : null);
     if (seq.length < 2 && !openFrom && !openTo) {
       warnings.push(`${l.id}: fewer than two connectable points (both ends open, no components) — not written.`);
       unwritten.add(l.id);
@@ -329,7 +333,7 @@ function buildOnce(model: DrawingModel, project: string, origin: string, skipBra
       if (leadIn) {
         const target = inn(cur[0]);
         open.push({ id: `${segId}.PF`, page: leadIn.page, path: leadIn.path });
-        pipes.push(obj("Plant/Piping.Pipe", `${segId}.PF`, nn([ref("TargetItem", target.item), ref("TargetNode", target.node)])));
+        pipes.push(obj("Plant/Piping.Pipe", `${segId}.PF`, nn([connectorSide(cur[0]) === "source" ? null : ref("TargetItem", target.item), ref("TargetNode", target.node)])));
       }
       for (const s of cur) {
         if (prev) {
@@ -342,7 +346,7 @@ function buildOnce(model: DrawingModel, project: string, origin: string, skipBra
       }
       if (leadOut && endPoint) {
         open.push({ id: `${segId}.PT`, page: leadOut.page, path: leadOut.path });
-        pipes.push(obj("Plant/Piping.Pipe", `${segId}.PT`, nn([ref("SourceItem", endPoint.item), ref("SourceNode", endPoint.node)])));
+        pipes.push(obj("Plant/Piping.Pipe", `${segId}.PT`, nn([connectorSide(seq[seq.length - 1]) === "target" ? null : ref("SourceItem", endPoint.item), ref("SourceNode", endPoint.node)])));
       }
       segTrace.push({ id: segId, members: cur.map((s) => (s.kind === "end" ? s.item : s.id)), pipes: pipeTrace, ...(open.length ? { open } : {}) });
       const items = cur.filter((s) => s.kind !== "end" || s.obj).map((s) => (s.kind === "end" ? s.obj! : s.obj));
@@ -536,7 +540,7 @@ function buildOnce(model: DrawingModel, project: string, origin: string, skipBra
     comps("ShapeCatalogues", [catalogue]),
   ]));
   const xml = `<?xml version='1.0' encoding='UTF-8' standalone='no'?>
-<Model name="${esc(project)}" uri="urn:pid-to-dexpi:${esc(safeId(project))}">
+<Model name="${dexpiId(project)}" uri="urn:pid-to-dexpi:${esc(safeId(project))}">
   <Import prefix="Core" source="https://data.dexpi.org/models/2.0.1/Core.xml"/>
   <Import prefix="Plant" source="https://data.dexpi.org/models/2.0.1/Plant.xml"/>
 ${render(root, 1)}
@@ -556,11 +560,13 @@ ${render(root, 1)}
   return { unwritten, xml, svg: diagramSvg(drawing), warnings: [...warnings, ...drawing.notes, ...selfCheck(xml)], stats };
 }
 
-/** Structural self-check: unique ids and every #reference resolves. */
+/** Structural self-check: valid, unique ids and every #reference resolves. */
 export function selfCheck(xml: string) {
   const ids = [...xml.matchAll(/ id="([^"]+)"/g)].map((m) => m[1]);
   const set = new Set(ids);
   const errs: string[] = [];
+  const invalid = ids.filter((x) => !/^[A-Za-z_][A-Za-z_0-9]*$/.test(x));
+  if (invalid.length) errs.push(`ERROR invalid ids: ${invalid.slice(0, 10).join(", ")}`);
   if (set.size !== ids.length) {
     const dup = ids.filter((x, k) => ids.indexOf(x) !== k);
     errs.push(`ERROR duplicate ids: ${[...new Set(dup)].slice(0, 10).join(", ")}`);
@@ -575,7 +581,10 @@ export function dexpi(ctx: RunContext) {
   const { xml, svg, warnings, stats } = buildDexpi(model, ctx.state.project, `0.1 (source: ${model.document})`, pageRouters(ctx, model));
   ctx.writeText(`${ctx.state.project}.dexpi.xml`, xml);
   ctx.writeText(`${ctx.state.project}.dexpi.svg`, svg);
-  ctx.writeJSON("dexpi_report.json", { stats, warnings });
+  const validation = validateDexpi(xml);
+  ctx.writeJSON("dexpi_report.json", { stats, warnings, validation });
+  const invalid = validationErrors(validation);
+  ctx.log("dexpi", invalid ? `DEXPI check: ${invalid} errors, e.g. ${[...(validation.schema ?? []), ...validation.model].slice(0, 3).join("; ")}` : `DEXPI check: valid${validation.schema ? "" : " against the metamodel; schema not checked (xmllint is not installed)"}`);
   const errors = warnings.filter((w) => w.startsWith("ERROR"));
   ctx.log("dexpi", `DEXPI 2.0.1 written: ${Object.entries(stats).map(([k, v]) => `${k} ${v}`).join(", ")}; ${errors.length} errors, ${warnings.length - errors.length} warnings`);
   if (errors.length) throw new Error(`DEXPI self-check failed: ${errors.slice(0, 3).join("; ")}`);
