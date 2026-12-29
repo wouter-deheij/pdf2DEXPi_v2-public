@@ -53,7 +53,7 @@ for (const p of projects) {
   const unlinkedBefore = model.items.filter((i) => i.category === "instrument" && !model.signals.some((s) => s.instrument === i.id)).length;
   const orphansBefore = model.items.filter((i) => (i.category === "valve" || i.category === "piping_component") && !model.lines.some((l) => l.components.includes(i.id))).length;
   const ends = closeOpenEnds(model, nets);
-  const strays = placeOrphans(model, nets);
+  const strays = placeOrphans(ctx, model, pages, nets);
   const joined = joinDrawnPipes(model, nets);
   if (joined.length) console.log(`${p}: drawn pipes the runs left out: ${joined.join("; ")}`);
   const links = linkByNets(model, nets);

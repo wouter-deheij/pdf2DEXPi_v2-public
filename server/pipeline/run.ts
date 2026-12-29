@@ -9,7 +9,7 @@ import { hasMarked } from "./review.ts";
 import { correct } from "./correct.ts";
 import { catalogFromProject } from "./tabulate.ts";
 import type { PageImage } from "./locate.ts";
-import { closeOpenEnds, computeNets, applyGeometry, fitBubbles, fitSymbols, joinDrawnPipes, linkByNets, nozzleLabels, placeOrphans, tagsFromText, unreadFlags } from "./vectorlayer.ts";
+import { closeOpenEnds, computeNets, drawnLoose, applyGeometry, fitBubbles, fitSymbols, joinDrawnPipes, linkByNets, nozzleLabels, placeOrphans, tagsFromText, unreadFlags } from "./vectorlayer.ts";
 import { locate } from "./locate.ts";
 import { digitize } from "./digitize.ts";
 import { verify } from "./verify.ts";
@@ -191,7 +191,7 @@ function vectorPass(ctx: RunContext, model: DrawingModel, pages: PageImage[]) {
   tagsFromText(ctx, model, pages);
   const nets = computeNets(ctx, model, pages);
   if (!nets.size) return;
-  const fixes = [...closeOpenEnds(model, nets), ...placeOrphans(model, nets), ...joinDrawnPipes(model, nets), ...linkByNets(model, nets)];
+  const fixes = [...closeOpenEnds(model, nets), ...placeOrphans(ctx, model, pages, nets), ...joinDrawnPipes(model, nets), ...linkByNets(model, nets)];
   if (fixes.length) ctx.log("connect", `vector layer: ${fixes.join("; ")}`);
   const again = computeNets(ctx, model, pages);
   const g = applyGeometry(model, again);
@@ -206,6 +206,7 @@ function vectorPass(ctx: RunContext, model: DrawingModel, pages: PageImage[]) {
 export async function judge(ctx: RunContext, model: DrawingModel, pages: PageImage[]): Promise<number | null> {
   const quiet = Object.create(ctx, { log: { value: () => {} } }) as RunContext;
   vectorPass(quiet, model, pages);
+  model.loose = await drawnLoose(model, pages);
   const { svg } = buildDexpi(model, ctx.state.project, "judge", pageRouters(quiet, model));
   const o = await overlayScore(quiet, model, svg);
   return o.vector && o.precision !== null && o.pipeRecall !== null ? (o.precision + o.pipeRecall) / 2 : null;

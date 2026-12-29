@@ -299,7 +299,7 @@ Tasks:
   enrichInstruments(model.items);
   if (netsByPage.size) {
     const ends = closeOpenEnds(model, netsByPage);
-    const strays = placeOrphans(model, netsByPage);
+    const strays = placeOrphans(ctx, model, pages, netsByPage);
     const joined = joinDrawnPipes(model, netsByPage);
     if (joined.length) {
       ctx.log("connect", `vector layer added ${joined.length} drawn pipes the runs left out: ${joined.join("; ")}`);

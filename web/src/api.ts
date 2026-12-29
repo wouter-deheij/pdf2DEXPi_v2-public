@@ -3,9 +3,10 @@ import type { Answer, DrawingModel, Profile, ProjectSummary, RunSettings, RunSta
 import type { AnswerKey, Score } from "../../server/pipeline/answerkey";
 import type { RunInfo } from "../../server/pipeline/runs";
 import type { Decision, ReviewPoint } from "../../server/pipeline/review";
-import type { DexpiDocument } from "../../server/store";
+import type { DexpiDocument, Part } from "../../server/store";
+import type { LibraryObject } from "../../server/objects";
 import type { Validation } from "../../server/pipeline/validate";
-export type { DexpiDocument, RunInfo, Validation };
+export type { DexpiDocument, LibraryObject, Part, RunInfo, Validation };
 export interface Review {
   points: ReviewPoint[];
   decisions: Record<string, Decision>;
@@ -42,6 +43,8 @@ export const api = {
   health: () => fetch("/api/health").then((r) => j<{ ok: boolean; model: string; api_key: boolean }>(r)),
   inputs: () => fetch("/api/inputs").then((r) => j<{ file: string; bytes: number; project: string }[]>(r)),
   documents: () => fetch("/api/documents").then((r) => j<DexpiDocument[]>(r)),
+  objects: () => fetch("/api/objects").then((r) => j<LibraryObject[]>(r)),
+  parts: () => fetch("/api/parts").then((r) => j<Part[]>(r)),
   projects: () => fetch("/api/projects").then((r) => j<ProjectSummary[]>(r)),
   project: (p: string) => fetch(`/api/projects/${encodeURIComponent(p)}`).then((r) => j<ProjectDetail>(r)),
   table: (p: string, t: string) =>

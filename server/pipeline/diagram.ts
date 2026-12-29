@@ -67,6 +67,7 @@ interface Lib {
   symbols: Record<string, { bbox: [number, number, number, number]; source: string; xml: string }>;
 }
 let LIB: Lib | null = null;
+export { lib as symbolLibrary };
 function lib(): Lib {
   if (LIB) return LIB;
   LIB = JSON.parse(fs.readFileSync(path.join(ROOT, "reference", "dexpi_symbols_2.0.1.json"), "utf8")) as Lib;
@@ -85,7 +86,7 @@ function lib(): Lib {
   return LIB;
 }
 
-function chooseSymbol(cls: string, fallback: "equipment" | "valve" | "inline"): string {
+export function chooseSymbol(cls: string, fallback: "equipment" | "valve" | "inline"): string {
   const L = lib();
   if (L.class_symbol[cls]) return L.class_symbol[cls];
   const sc0 = L.studio.dexpi_class[cls];
@@ -118,6 +119,8 @@ const GAP = 0.05;
 const JUMP = new Set(["vent_drain_end", "valve_reference_arrow", "continuation_connector"]);
 /** a knee over a tenth of the sheet with under 30 % of it on a drawn line is not drawn (vector pages) */
 const KNEE_MAX = 0.1, KNEE_ON = 0.3;
+/** a tee lies on a drawn line when it is this close to it, mm */
+const CUT_NEAR = 0.5;
 /** length of a polyline */
 const plen = (p: Pt[]) => p.slice(1).reduce((s, q, i) => s + Math.hypot(q[0] - p[i][0], q[1] - p[i][1]), 0);
 /** a measuring line we make up ourselves over a fiftieth of the sheet with under 20 % of it on a drawn line is not drawn (vector pages) */
@@ -270,6 +273,58 @@ export function buildDiagram(model: DrawingModel, trace: DexpiTrace, routers?: M
     return pts && pts.length >= 1 ? pts.map((q) => toMM(ea.page, q)) : null;
   };
 
+  /**
+   * A pipe that ends at a tee: the drawn line between the symbols on either side of the tee, cut
+   * where the tee sits. Only when that line passes both ends of the pipe.
+   */
+  const wholeRoutes = new Map<string, Pt[] | null>();
+  const cutRoute = (l: TraceLine, src: string, tgt: string, a: Pt, b: Pt): Pt[] | null => {
+    const at = (n: string) => l.elems.findIndex((e) => (e.kind === "tee" ? e.nodes.includes(n) : e.kind === "comp" ? e.n1 === n || e.n2 === n : e.node === n));
+    let i = at(src), j = at(tgt);
+    if (i < 0 || j < 0 || i >= j || (l.elems[i].kind !== "tee" && l.elems[j].kind !== "tee")) return null;
+    while (i >= 0 && l.elems[i].kind === "tee") i--;
+    while (j < l.elems.length && l.elems[j].kind === "tee") j++;
+    // a symbol, or the point where the run ends on another run
+    const stop = (e: TraceElem | undefined): { id: string; page: number; end: RouteEnd } | null => {
+      const it = e && elemItem(e);
+      if (it) return { id: it.id, page: it.page, end: { box: it.bbox } };
+      const pos = e?.kind === "teeEnd" ? nodePos.get(e.node) : undefined;
+      const t = pos && toPx(pos);
+      return t ? { id: `${l.id}@${Math.round(t.p[0])},${Math.round(t.p[1])}`, page: t.page, end: { p: t.p } } : null;
+    };
+    const A = stop(l.elems[i]), B = stop(l.elems[j]);
+    if (!A || !B || A.page !== B.page || A.id === B.id) return null;
+    const key = `${A.id}|${B.id}`;
+    if (!wholeRoutes.has(key)) {
+      const rs = routes.get([A.id, B.id].sort().join("|"));
+      const pts = rs?.length === 1 ? (rs[0].a === A.id ? rs[0].pts : [...rs[0].pts].reverse()) : routers?.get(A.page)?.route(A.end, B.end);
+      const partial = !rs?.length && routers?.get(A.page)?.why === "partial";
+      wholeRoutes.set(key, pts && pts.length >= 2 && !partial ? pts.map((q) => toMM(A.page, q)) : null);
+    }
+    const way = wholeRoutes.get(key);
+    if (!way) return null;
+    // distance along the way of the point on it nearest to q; a symbol's own end may lie off it
+    const along = (q: Pt, free: boolean, side: number): number | null => {
+      if (free) return side;
+      let s = 0, best = Infinity, d = 0;
+      for (let k = 1; k < way.length; k++) {
+        const m = nearestOnPath([way[k - 1], way[k]], q), h = Math.hypot(m[0] - q[0], m[1] - q[1]);
+        if (h < best) [best, d] = [h, s + Math.hypot(m[0] - way[k - 1][0], m[1] - way[k - 1][1])];
+        s += Math.hypot(way[k][0] - way[k - 1][0], way[k][1] - way[k - 1][1]);
+      }
+      return best <= CUT_NEAR ? d : null;
+    };
+    const s0 = along(a, l.elems[at(src)].kind !== "tee", 0), s1 = along(b, l.elems[at(tgt)].kind !== "tee", plen(way));
+    if (s0 == null || s1 == null || s0 >= s1) return null;
+    const inner: Pt[] = [];
+    let s = 0;
+    way.forEach((q, k) => {
+      if (k) s += Math.hypot(q[0] - way[k - 1][0], q[1] - way[k - 1][1]);
+      if (s >= s0 && s <= s1) inner.push(q);
+    });
+    return inner;
+  };
+
   // ---- 1. centres of the elements of every run
   const centre = new Map<TraceElem, Pt | null>();
   const elemCentre = (e: TraceElem): Pt | null => {
@@ -359,12 +414,21 @@ export function buildDiagram(model: DrawingModel, trace: DexpiTrace, routers?: M
   // ---- 3. piping node positions
   const nodePos = new Map<string, Pt>();
   const compDir = new Map<string, Pt>(); // unit vector along the run
+  const stubs = new Set(model.lines.filter((l) => l.stub).map((l) => l.id));
+  const stubTees = new Set(trace.lines.filter((l) => stubs.has(l.id)).flatMap((l) => l.elems.flatMap((e) => (e.kind === "teeEnd" ? [e.id] : []))));
   for (const l of trace.lines)
     l.elems.forEach((e, k) => {
       const c = centre.get(e) ?? [0, 0];
       if (e.kind === "nozzle") {
-        const nb = k === 0 ? known(l, k, 1) : known(l, k, -1);
-        nodePos.set(e.node, edgeToward(rect(items.get(e.eq))!, nb));
+        // a valve on a short branch does not move the nozzle of the pipe: aim past its tee
+        const step = k === 0 ? 1 : -1;
+        let past = k;
+        while (stubTees.has((l.elems[past + step] as { id?: string } | undefined)?.id ?? "") && l.elems[past + step].kind === "tee") past += step;
+        const nb = known(l, past, step) ?? known(l, k, step);
+        // where the pipe was followed to on the drawing, else the side toward the neighbour
+        const next = l.elems[k === 0 ? 1 : k - 1];
+        const way = next?.kind === "comp" ? model.lines.find((x) => x.id === l.id)?.drawn?.find((x) => x.a === next.id && x.b === e.eq) : undefined;
+        nodePos.set(e.node, way ? toMM(way.page, way.pts[way.pts.length - 1]) : edgeToward(rect(items.get(e.eq))!, nb));
       } else if (e.kind === "opc" || e.kind === "teeEnd") {
         nodePos.set(e.node, c);
       } else if (e.kind === "tee") {
@@ -375,6 +439,8 @@ export function buildDiagram(model: DrawingModel, trace: DexpiTrace, routers?: M
         let u: Pt = Math.abs(dx) >= Math.abs(dy) ? [1, 0] : [0, 1];
         if ((u[0] && dx < 0) || (u[1] && dy < 0)) u = [-u[0], -u[1]];
         const r = rect(items.get(e.id))!;
+        // alone on its run: along the longer side of the drawn symbol
+        if (!dx && !dy && r[3] - r[1] > r[2] - r[0]) u = [0, 1];
         const len = Math.max(2.5, Math.min(8, Math.max(r[2] - r[0], r[3] - r[1])));
         nodePos.set(e.n1, [c[0] - (u[0] * len) / 2, c[1] - (u[1] * len) / 2]);
         nodePos.set(e.n2, [c[0] + (u[0] * len) / 2, c[1] + (u[1] * len) / 2]);
@@ -504,7 +570,12 @@ export function buildDiagram(model: DrawingModel, trace: DexpiTrace, routers?: M
         const a = nodePos.get(p.src), b = nodePos.get(p.tgt);
         if (!a || !b) { notes.push(`${p.id}: an end has no position; pipe not drawn.`); continue; }
         pipesDrawn++;
-        const exact = routeInner(p.src, p.tgt) ?? drawnRoute(p.src, p.tgt, a, b);
+        let exact = routeInner(p.src, p.tgt);
+        if (!exact) {
+          const direct = drawnRoute(p.src, p.tgt, a, b);
+          const page = routeEnd(p.src, a)?.page;
+          exact = direct && routers?.get(page!)?.why !== "partial" ? direct : (cutRoute(l, p.src, p.tgt, a, b) ?? direct);
+        }
         if (exact) routed++;
         // a pipe out of a jump arrow (it ends in a triangle and goes on at its label elsewhere on the
         // page): the PDF draws no line between the two, so neither does the diagram, only the drawn
@@ -805,7 +876,7 @@ function strokeOf(x: X) {
   const dash = prop(s, "DashStyle")?.kids[0]?.attrs.data ?? "";
   return { c: `rgb(${rgb.join(",")})`, w: numOf(prop(s, "Width")) || 0.25, dash: dash && !dash.endsWith(".Solid") ? ' stroke-dasharray="1.2 0.6"' : "" };
 }
-function shapeSvg(xml: string): string {
+export function shapeSvg(xml: string): string {
   const shape = parseXml(xml).kids[0];
   const prims = shape.kids.find((k) => k.tag === "Components" && k.attrs.property === "Primitives")?.kids ?? [];
   const out: string[] = [];

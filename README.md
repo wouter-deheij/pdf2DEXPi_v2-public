@@ -35,6 +35,15 @@ De DEXPI-bestanden staan in het midden, met links de routes naar DEXPI en rechts
 
 De routes staan in `web/src/connections.ts`. De lijst met DEXPI-bestanden komt uit `server/store.ts`: nu de projectmappen in `output/`, later een database op afstand.
 
+### DEXPI-database
+
+Een eigen pagina (`?view=database`), te openen vanuit het dashboard en het appmenu:
+
+- **Objecten**: alle symbolen waarmee we tekenen, per groep, met DEXPI-klasse, herkomst, XML en hoe vaak ze in de tekeningen voorkomen. Een filter toont alleen voedselverwerking. De pagina leest `reference/dexpi_symbols_2.0.1.json`, hetzelfde bestand als de DEXPI-export; de Nederlandse namen en groepen staan in `server/objects.ts`.
+- **In tekeningen**: alle apparaten, kleppen, leidingdelen, instrumenten en leidingen uit alle tekeningen, uit `output/_catalog.sqlite` (`listParts` in `server/store.ts`).
+
+De pagina is alleen om te bekijken. Een Visio- en AutoCAD-uitvoering per object, aansluitpunten en een module om objecten te ontwerpen en te beheren zijn er nog niet.
+
 ### Vormgeving: FTS Engineering Suite
 
 De app wordt onderdeel van de FTS Engineering Suite (werknaam `dexpi.fts-suite.nl`) en ziet er daarom uit als FlowBite, BioFlow en de andere Suite-apps: de bovenbalk van 48 px met logo en appmenu, donker als standaard en licht als keuze. De kleuren, maten en het lettertype staan bovenaan `web/src/styles.css`, overgenomen uit `tokens.css` en `workspace-tokens.css` van de Suite; de balk staat in `web/src/components/SuiteHeader.tsx`. De tekening zelf blijft in beide thema's zwart op wit. Openbare pagina's van de Suite zijn licht, met een andere menubalk; die zijn hier nog niet.
@@ -111,8 +120,11 @@ Het model leest dezelfde tekening niet twee keer precies hetzelfde. Daarom wordt
 - **Geldig DEXPI: `npm run validate`.** Elk bestand wordt bij het schrijven gecontroleerd tegen de officiële DEXPI 2.0.1-specificatie (`reference/dexpi-2.0.1/`): het XML-schema (met `xmllint`, standaard op macOS; ontbreekt dat, dan meldt de app dat dit deel niet is gecontroleerd) en alle klassen, eigenschappen, aantallen en verwijzingen. De uitslag staat in het dashboard en op het DEXPI-tabblad. Het commando controleert alle opgeslagen bestanden, of één: `npm run validate -- <project of bestand.xml>` (`-v` toont elke fout).
   - DEXPI staat in een id alleen letters, cijfers en `_` toe. Daarom staat `P-101.N1` in het bestand als `P__101___N1` (`dexpiId` in `xmlnode.ts`, omkeerbaar met `fromDexpiId`). De tag zelf blijft ongewijzigd.
   - Geldig betekent dat de vorm klopt, niet dat elk item van de tekening erin staat.
+- **Kleppen die op geen leiding zaten.** Aftappers en instrumentafsluiters hangen vaak aan streepjes die korter zijn dan een leidingnet bewaart.
+  - `placeByStrokes` (`vectorlayer.ts`) volgt die streepjes vanaf de klep naar een leiding of apparaat en maakt er een aftakking van. Dat gebeurt alleen als de plek op de leiding vaststaat, en niet als de leiding langs de klep doorloopt: dan zit de klep ín de leiding.
+  - Wat overblijft en wel op het blad te zien is (`drawnLoose`), komt los in het DEXPI-bestand, met een waarschuwing. Kaders op leeg papier en dubbele lezingen blijven weg.
 - **A/B-check na een codewijziging: `npm run ab`.** Meet alle projecten twee keer, met de code in de werkmap en met de code van een git-commit (standaard `HEAD`). Beide doen dat op dezelfde opgeslagen runs, in het geheugen, zonder iets weg te schrijven en zonder model-calls (ca. 30 s).
-  - De tabel toont per project *op de PDF*, *leiding gevolgd*, *signaal*, Δfit, gerouteerde paren en `no-path`.
+  - De tabel toont per project *op de PDF*, *leiding gevolgd*, *signaal*, Δfit, gerouteerde paren, `no-path` en *niet in DEXPI* (gelezen onderdelen die niet in het bestand staan).
   - Stopt met foutcode 1 als een project meer dan de afrondingsmarge (0,05 procentpunt) achteruitgaat op fit of signaal, meer fouten tegen de DEXPI-klassen krijgt, of niet meer draait.
   - Varianten: `npm run ab -- main~3` (tegen een oudere commit) en `npm run ab -- HEAD R9 PID024` (alleen die projecten).
   - Zo blijft "de code mag niet slechter worden" een vaste controle. Gebruik: wijzigen → `npm run ab` → pas committen als er geen ✗ staat → daarna `npm run redexpi` op de projecten die ✓ beter laten zien.

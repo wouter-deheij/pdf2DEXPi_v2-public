@@ -50,8 +50,8 @@ try {
     const fa = fit(a), fb = fit(b);
     const dfit = fa != null && fb != null ? fb - fa : null;
     const dsig = a?.signalRecall != null && b?.signalRecall != null ? b.signalRecall - a.signalRecall : 0;
-    const bad = !!b?.error || !b || (dfit != null && dfit < -SLACK) || dsig < -SLACK || (b?.dexpiErrors ?? 0) > (a?.dexpiErrors ?? 0);
-    const good = !bad && ((dfit ?? 0) > SLACK || dsig > SLACK);
+    const bad = !!b?.error || !b || (dfit != null && dfit < -SLACK) || dsig < -SLACK || (b?.dexpiErrors ?? 0) > (a?.dexpiErrors ?? 0) || (b?.missing ?? 0) > (a?.missing ?? 0);
+    const good = !bad && ((dfit ?? 0) > SLACK || dsig > SLACK || (b?.missing ?? 0) < (a?.missing ?? 0));
     if (bad) worse++;
     if (good) better++;
     rows.push({
@@ -62,6 +62,7 @@ try {
       "Δfit": dfit == null ? "—" : (100 * dfit).toFixed(2),
       routes: `${a?.routed ?? "—"}/${a?.routes ?? "—"} → ${b?.routed ?? "—"}/${b?.routes ?? "—"}`,
       "no-path": `${a?.noPath ?? "—"} → ${b?.noPath ?? "—"}`,
+      "niet in DEXPI": `${a?.missing ?? "—"} → ${b?.missing ?? "—"}`,
       "DEXPI-fouten": `${a?.dexpiErrors ?? "—"} → ${b?.dexpiErrors ?? "—"}`,
       "": bad ? "✗ slechter" : good ? "✓ beter" : "",
     });

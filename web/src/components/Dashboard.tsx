@@ -9,12 +9,14 @@ export default function Dashboard({
   onChoose,
   onOpen,
   onConnection,
+  onDatabase,
 }: {
   documents: DexpiDocument[] | null;
   chosen: string | null;
   onChoose: (id: string) => void;
   onOpen: (id: string) => void;
   onConnection: (c: Connection) => void;
+  onDatabase: () => void;
 }) {
   const [query, setQuery] = useState("");
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
@@ -39,7 +41,10 @@ export default function Dashboard({
           <h2 id="hub-docs">
             DEXPI-bestanden {documents && <span className="badge">{documents.length}</span>}
           </h2>
-          <input className="search" type="search" placeholder="Zoeken" aria-label="Zoeken in DEXPI-bestanden" value={query} onChange={(e) => setQuery(e.target.value)} />
+          <div className="row wrap">
+            <button onClick={onDatabase}>DEXPI-database</button>
+            <input className="search" type="search" placeholder="Zoeken" aria-label="Zoeken in DEXPI-bestanden" value={query} onChange={(e) => setQuery(e.target.value)} />
+          </div>
         </div>
         <ul className="docs">
           {shown.map((d) => (

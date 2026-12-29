@@ -11,7 +11,8 @@ import { correctionIssues } from "./pipeline/correct.ts";
 import { decide, reviewPoints } from "./pipeline/review.ts";
 import { RUNS_DIR, activateRun, listRuns, rerunGuidance } from "./pipeline/runs.ts";
 import { catalogFromProject } from "./pipeline/tabulate.ts";
-import { listDocuments } from "./store.ts";
+import { listDocuments, listParts } from "./store.ts";
+import { listObjects } from "./objects.ts";
 
 fs.mkdirSync(INPUT_DIR, { recursive: true });
 fs.mkdirSync(OUTPUT_DIR, { recursive: true });
@@ -68,6 +69,14 @@ app.post("/api/upload", upload.single("drawing"), (req, res) => {
 // ---- DEXPI documents (the dashboard) ----
 app.get("/api/documents", async (_req, res) => {
   res.json(await listDocuments());
+});
+
+// ---- DEXPI database: the object library and the parts of all drawings ----
+app.get("/api/objects", async (_req, res) => {
+  res.json(await listObjects());
+});
+app.get("/api/parts", async (_req, res) => {
+  res.json(await listParts());
 });
 
 // ---- projects ----

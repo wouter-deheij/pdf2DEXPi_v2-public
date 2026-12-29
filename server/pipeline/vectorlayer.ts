@@ -1102,7 +1102,211 @@ export function joinDrawnPipes(model: DrawingModel, netsByPage: Map<number, Net[
  *    component and any further unplaced ones it is piped to alone, to an end point or 'open'.
  * Only places the nets leave one answer for; ambiguous ones stay as they are.
  */
-export function placeOrphans(model: DrawingModel, netsByPage: Map<number, Net[]>): string[] {
+export function placeOrphans(ctx: RunContext, model: DrawingModel, pages: PageImage[], netsByPage: Map<number, Net[]>): string[] {
+  const notes = placeByNets(model, netsByPage);
+  const v = netsByPage.size ? loadVector(ctx, pages) : new Map<number, VectorPage>();
+  for (const p of pages) {
+    const vp = v.get(p.n), nets = netsByPage.get(p.n);
+    if (vp && nets) notes.push(...placeByStrokes(model, p, vp, nets));
+  }
+  return notes;
+}
+
+/** Straight strokes a component's connection may be drawn in: end to end, or on across a flange or an arrow. */
+const STUB_GAP = 0.004;
+/** The longest connection followed from a component on no run, of the sheet width. */
+const STUB_MAX = 0.08;
+
+/**
+ * Valves still on no run, by the strokes themselves. The connection of a drain or an instrument
+ * valve is often drawn in pieces shorter than a net keeps (from flange to valve, from valve to pipe).
+ * From each side of the valve its strokes are followed, straight on across a flange and around
+ * corners, to a pipe of a run, to equipment (not one it lies in) or to another such valve. A run is added only when
+ * at least one side arrives at a run or at equipment.
+ */
+function placeByStrokes(model: DrawingModel, page: PageImage, vp: VectorPage, nets: Net[]): string[] {
+  const notes: string[] = [];
+  const W = page.W;
+  const here = model.items.filter((i) => i.page === page.n);
+  const byId = new Map(here.map((i) => [i.id, i]));
+  const onLine = new Set(model.lines.flatMap((l) => l.components));
+  const orphans = here.filter((i) => i.category === "valve" && !onLine.has(i.id) && !/solenoid|pneumatic/i.test(i.type ?? ""));
+  if (!orphans.length) return notes;
+  const runOf = new Map<string, Line>();
+  for (const l of model.lines) for (const c of l.components) runOf.set(c, l);
+  const pw = pipeWidth(nets);
+  const processEq = (i: Item) => i.category === "equipment" && !/panel|cabinet|plc|junction|switch|control|motor|drive/i.test(i.type ?? "");
+  const strokes = vp.segs.filter((s) => !s.curve && !s.dash && Math.hypot(s.b[0] - s.a[0], s.b[1] - s.a[1]) >= 3);
+  const boxGap = (p: Pt, b: BBox) => Math.hypot(Math.max(b[0] - p[0], 0, p[0] - b[2]), Math.max(b[1] - p[1], 0, p[1] - b[3]));
+  // pipes only: air and signal lines are thinner. A thin net between two items of one run is a pipe
+  // too (a thick one drawn as a filled area has a thin outline)
+  const joinsRun = (n: Net) => model.lines.some((l) => n.touches.filter((t) => l.components.includes(t.item) || l.from.ref === t.item || l.to.ref === t.item).length >= 2);
+  const pipes = nets.filter((n) => !n.dash && !n.framed && n.touches.length && (n.w >= 0.7 * pw || joinsRun(n)));
+  const pipeAt = (p: Pt, o: Item): { net: Net; p: Pt } | null => {
+    for (const net of pipes)
+      for (const [a, b] of net.touches.every((t) => t.item === o.id) ? [] : net.path) {
+        const q = nearestOnSeg(p, a, b);
+        if (Math.hypot(q[0] - p[0], q[1] - p[1]) <= 2 + Math.max(2, net.w)) return { net, p: q };
+      }
+    return null;
+  };
+
+  const inside = (o: Item, e: Item) => { const x = (o.bbox[0] + o.bbox[2]) / 2, y = (o.bbox[1] + o.bbox[3]) / 2; return x > e.bbox[0] && x < e.bbox[2] && y > e.bbox[1] && y < e.bbox[3]; };
+  /** the run whose drawn way passes p, with the member before it; or the equipment a pipe on no run goes to */
+  const hostOn = (net: Net, p: Pt, o: Item): Endpoint | null => {
+    const at = new Map(net.touches.filter((t) => t.item !== o.id).map((t) => [t.item, t.at]));
+    const passes = (x: string, y: string): number | null => {
+      const [a, b] = [at.get(x), at.get(y)];
+      if (!a || !b) return null;
+      // the outline of a filled pipe is not one path: then straight across
+      const path = netPath(net, a, b);
+      const way = path ?? [a, b];
+      const d = Math.min(...way.slice(1).map((q, k) => { const m = nearestOnSeg(p, way[k], q); return Math.hypot(m[0] - p[0], m[1] - p[1]); }));
+      return d <= (path ? 4 : 10) ? way.slice(1).reduce((n, q, k) => n + Math.hypot(q[0] - way[k][0], q[1] - way[k][1]), 0) : null;
+    };
+    const itemEnd = (e: Endpoint) => (e.kind === "equipment" || e.kind === "off_page" ? e.ref : null);
+    let best: { len: number; ep: Endpoint } | null = null;
+    const offer = (l: Line, after: string | null, len: number | null) => {
+      if (len != null && (!best || len < best.len)) best = { len, ep: { kind: "line", ref: l.id, after, at: [Math.round(p[0]), Math.round(p[1])] } };
+    };
+    for (const l of model.lines) {
+      if (l.page !== page.n) continue;
+      const from = itemEnd(l.from), to = itemEnd(l.to);
+      const seq = [...(from ? [from] : []), ...l.components, ...(to ? [to] : [])];
+      const comp = (x: string) => (l.components.includes(x) ? x : null);
+      for (let k = 1; k < seq.length; k++) offer(l, comp(seq[k - 1]), passes(seq[k - 1], seq[k]));
+      // the stretch from its last symbol to the run it branches from
+      for (const side of ["from", "to"] as const) {
+        const parent = l[side].kind === "line" ? model.lines.find((x) => x.id === l[side].ref) : undefined;
+        const mine = side === "from" ? seq[0] : seq[seq.length - 1];
+        if (!parent || !mine) continue;
+        const meet = l[side].at;
+        for (const c of parent.components) {
+          const len = passes(mine, c);
+          // past the point where the two runs meet it is the parent
+          if (len != null && !(meet && passes(c, mine) != null && onParent(net, p, at.get(mine)!, meet))) offer(l, side === "from" ? null : comp(mine), len);
+        }
+      }
+    }
+    if (best) return (best as { ep: Endpoint }).ep;
+    if ([...at.keys()].some((x) => runOf.has(x))) return null; // a pipe of a run, but not clear where on it
+    const eq = [...at.keys()].map((x) => byId.get(x)).filter((i): i is Item => Boolean(i && processEq(i) && !inside(o, i)));
+    return eq.length === 1 ? { kind: "equipment", ref: eq[0].id, after: null } : null;
+  };
+  /** seen from `start` along the net, does p lie beyond `meet`? */
+  const onParent = (net: Net, p: Pt, start: Pt, meet: Pt) => {
+    const far = netDistances(net.path as [Pt, Pt][], start);
+    return isFinite(far(p)) && isFinite(far(meet)) && far(p) > far(meet) + 4;
+  };
+
+  /** does the pipe run on past both sides of the symbol, level (0) or upright (1)? */
+  const runsAlong = (net: Net, o: Item, k: 0 | 1) => {
+    const near = STUB_GAP * W;
+    return net.path.some(([p, q]) => Math.abs(p[1 - k] - q[1 - k]) <= 2 && p[1 - k] >= o.bbox[1 - k] - near && p[1 - k] <= o.bbox[3 - k] + near
+      && Math.min(p[k], q[k]) <= o.bbox[k] && Math.max(p[k], q[k]) >= o.bbox[k + 2]);
+  };
+
+  type Hit = { host: Endpoint; path: Pt[] } | { orphan: string } | { end: string | null };
+  const follow = (o: Item): Hit[] => {
+    const hits = new Map<string, Hit>();
+    for (const s0 of strokes)
+      for (const [a0, b0] of [[s0.a, s0.b], [s0.b, s0.a]] as [Pt, Pt][]) {
+        // a stroke that leaves the symbol
+        if (boxGap(a0, o.bbox) > 3 || boxGap(b0, o.bbox) <= 1) continue;
+        // level or upright, out through a side of its box (not an outline passing by)
+        const flat = Math.abs(a0[1] - b0[1]) <= 1.5, up = Math.abs(a0[0] - b0[0]) <= 1.5;
+        if (!(flat && a0[1] > o.bbox[1] && a0[1] < o.bbox[3]) && !(up && a0[0] > o.bbox[0] && a0[0] < o.bbox[2])) continue;
+        let a = a0, b = b0, total = 0;
+        const path: Pt[] = [a0];
+        const seen = new Set([s0]);
+        for (let step = 0; step < 12; step++) {
+          const L = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+          total += L;
+          path.push(b);
+          if (total > STUB_MAX * W) break;
+          const at = here.filter((i) => i.id !== o.id && i.category !== "off_page" && boxGap(b, i.bbox) <= 4).sort((x, y) => (x.bbox[2] - x.bbox[0]) - (y.bbox[2] - y.bbox[0]))[0];
+          const on = pipeAt(b, o);
+          // the pipe itself runs along the symbol: that is a symbol in the pipe, no branch of it
+          if (on && runsAlong(on.net, o, flat ? 0 : 1)) break;
+          const host = on ? hostOn(on.net, on.p, o) : null;
+          if (host) { hits.set(`h|${host.kind}|${host.ref}|${host.after}`, { host, path }); break; }
+          if (at && orphans.includes(at)) { hits.set(`o|${at.id}`, { orphan: at.id }); break; }
+          if (at?.category === "instrument") { hits.set(`i|${at.id}`, { end: at.id }); break; }
+          const u: Pt = [(b[0] - a[0]) / L, (b[1] - a[1]) / L];
+          let next: { s: Seg; a: Pt; b: Pt; d: number } | null = null;
+          for (const s of strokes) {
+            if (seen.has(s)) continue;
+            for (const [p, q] of [[s.a, s.b], [s.b, s.a]] as [Pt, Pt][]) {
+              const d = Math.hypot(p[0] - b[0], p[1] - b[1]);
+              if (d > STUB_GAP * W) continue;
+              const M = Math.hypot(q[0] - p[0], q[1] - p[1]);
+              const w: Pt = [(q[0] - p[0]) / M, (q[1] - p[1]) / M];
+              const straight = u[0] * w[0] + u[1] * w[1] > 0.995;
+              const off = Math.abs((p[0] - b[0]) * u[1] - (p[1] - b[1]) * u[0]);
+              const ahead = (p[0] - b[0]) * u[0] + (p[1] - b[1]) * u[1];
+              const square = Math.abs(u[0] * w[0] + u[1] * w[1]) < 0.02;
+              const ok = straight ? off <= 2 && ahead >= -2 : square && d <= 2.5 && M >= STUB_GAP * W;
+              if (ok && (!next || d + (straight ? 0 : 3) < next.d)) next = { s, a: p, b: q, d: d + (straight ? 0 : 3) };
+            }
+          }
+          if (!next) {
+            // the last stroke stops at an apparatus (its outline is curved, so a little short of its box is enough)
+            const eq = here.filter((i) => processEq(i) && !inside(o, i) && boxGap(b, i.bbox) <= 2 * STUB_GAP * W && boxGap(a, i.bbox) >= boxGap(b, i.bbox)).sort((x, y) => boxGap(b, x.bbox) - boxGap(b, y.bbox))[0];
+            if (eq && total >= STUB_GAP * W) hits.set(`h|equipment|${eq.id}|null`, { host: { kind: "equipment", ref: eq.id, after: null }, path });
+            break;
+          }
+          seen.add(next.s);
+          [a, b] = [next.a, next.b];
+        }
+      }
+    return [...hits.values()];
+  };
+
+  let seq = Math.max(0, ...model.lines.map((l) => Number(/-(\d+)$/.exec(l.id)?.[1] ?? 0)));
+  const label = (id: string | null) => (id ? (byId.get(id)?.tag ?? id) : "?");
+  const reach = new Map(orphans.map((o) => [o.id, follow(o)]));
+  const done = new Set<string>();
+  for (const o of orphans) {
+    if (done.has(o.id)) continue;
+    // the chain of components joined to each other, this one in it
+    const chain = [o.id];
+    const ends: Endpoint[] = [];
+    const drawn: PipeRoute[] = [];
+    let clear = true;
+    for (const dir of [0, 1]) {
+      let cur = o.id;
+      for (let step = 0; step < 6; step++) {
+        const hits = reach.get(cur)!;
+        const hosts = hits.filter((h): h is { host: Endpoint; path: Pt[] } => "host" in h);
+        const more = hits.filter((h): h is { orphan: string } => "orphan" in h && !chain.includes(h.orphan) && !done.has(h.orphan));
+        if (hits.length > 2) clear = false;
+        const pick = cur === o.id ? [...more, ...hosts][dir] : (more[0] ?? hosts[0]);
+        if (!pick) break;
+        if ("host" in pick) {
+          ends[dir] = pick.host;
+          if (pick.host.kind === "equipment") drawn.push({ page: page.n, a: cur, b: pick.host.ref!, pts: pick.path.map((q) => [Math.round(q[0]), Math.round(q[1])]) });
+          break;
+        }
+        if (dir === 0) chain.unshift(pick.orphan); else chain.push(pick.orphan);
+        cur = pick.orphan;
+      }
+    }
+    if (!clear || (!ends[0] && !ends[1])) continue;
+    const open: Endpoint = { kind: "open", ref: null, after: null };
+    // the known side first
+    const [from, to, comps] = ends[0] ? [ends[0], ends[1] ?? open, chain] : [ends[1], open, [...chain].reverse()];
+    const id = `L${page.n}-${String(++seq).padStart(3, "0")}`;
+    const parent = from.kind === "line" ? model.lines.find((l) => l.id === from.ref) : null;
+    model.lines.push({ id, page: page.n, line_id: null, size: null, spec: null, service: parent?.service ?? null, from, to, components: comps, insulation: null, confidence: 0.6, stub: true, ...(drawn.length ? { drawn } : {}) });
+    for (const c of comps) done.add(c);
+    const name = (e: Endpoint) => (e.kind === "open" ? "an open end" : e.kind === "line" ? `run ${model.lines.find((l) => l.id === e.ref)?.line_id ?? e.ref}` : label(e.ref));
+    notes.push(`${comps.map(label).join(" + ")} on a new run ${id} from ${name(from)} to ${name(to)} (short strokes)`);
+  }
+  return notes;
+}
+
+/** Placement by the pipe nets a component touches (see placeOrphans). */
+function placeByNets(model: DrawingModel, netsByPage: Map<number, Net[]>): string[] {
   const notes: string[] = [];
   const byId = new Map(model.items.map((i) => [i.id, i]));
   const placed = () => new Set(model.lines.flatMap((l) => l.components));
@@ -1309,6 +1513,36 @@ export function netAgreement(model: DrawingModel, netsByPage: Map<number, Net[]>
   }
   return { pairs, ok, share: pairs ? +(ok / pairs).toFixed(3) : null, doubt };
 }
+
+/**
+ * Valves and piping components on no run that the page does show: ink that fills the box in both
+ * directions, and no other reading of the same symbol. They go into the DEXPI file unconnected.
+ * A box on blank paper, or with only a line through it, is a misreading and stays out.
+ */
+export async function drawnLoose(model: DrawingModel, pages: { n: number; file: string }[]): Promise<string[]> {
+  const placed = new Set(model.lines.flatMap((l) => l.components));
+  const parts = model.items.filter((i) => onRun(i.category));
+  const has = (b: BBox, o: BBox) => { const x = (o[0] + o[2]) / 2, y = (o[1] + o[3]) / 2; return x > b[0] && x < b[2] && y > b[1] && y < b[3]; };
+  const out: string[] = [];
+  for (const i of parts) {
+    if (placed.has(i.id) || /label|_tag|probe|sensor/i.test(i.type ?? "")) continue;
+    if (parts.some((o) => o !== i && o.page === i.page && (placed.has(o.id) || out.includes(o.id)) && has(o.bbox, i.bbox) && has(i.bbox, o.bbox))) continue;
+    const file = pages.find((p) => p.n === i.page)?.file;
+    const [x0, y0, x1, y1] = i.bbox.map(Math.round);
+    if (!file || x1 - x0 < 4 || y1 - y0 < 4) continue;
+    const { data, info } = await sharp(file).extract({ left: Math.max(0, x0), top: Math.max(0, y0), width: x1 - x0, height: y1 - y0 }).flatten({ background: "#fff" }).toColourspace("srgb").removeAlpha().raw().toBuffer({ resolveWithObject: true });
+    const cols = new Set<number>(), rows = new Set<number>();
+    for (let y = 0; y < info.height; y++)
+      for (let x = 0; x < info.width; x++) {
+        const k = (y * info.width + x) * info.channels;
+        if (Math.min(data[k], data[k + 1], data[k + 2]) < 150) { cols.add(x); rows.add(y); }
+      }
+    if (cols.size >= LOOSE_INK * info.width && rows.size >= LOOSE_INK * info.height) out.push(i.id);
+  }
+  return out;
+}
+/** Share of a box's columns and of its rows that must hold ink. */
+const LOOSE_INK = 0.6;
 
 // ---------------------------------------------------------------- signal lines as objects
 
@@ -1666,6 +1900,8 @@ export function applyGeometry(model: DrawingModel, netsByPage: Map<number, Net[]
   }
   model.signal_lines = buildSignalLines(model, netsByPage);
   model.pipe_routes = pipeRoutes(model, netsByPage);
+  // connections followed stroke by stroke (placeByStrokes) are no nets: their route comes with the run
+  for (const l of model.lines) for (const d of l.drawn ?? []) if (l.components.includes(d.a) && !model.pipe_routes.some((x) => [x.a, x.b].sort().join() === [d.a, d.b].sort().join())) model.pipe_routes.push(d);
   model.open_pipes = openPipes(model, netsByPage);
   const taps = tapPoints(model, netsByPage);
   return { signalLines: model.signal_lines.length, routes: model.pipe_routes.length, carried: model.signals.filter((s) => s.via).length, taps };

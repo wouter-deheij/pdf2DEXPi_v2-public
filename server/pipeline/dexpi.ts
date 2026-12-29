@@ -14,7 +14,7 @@ import { DEXPI_EQUIPMENT, DEXPI_PIPING } from "./prompts.ts";
 
 import { obj, comps, str, mls, ref, nn, render, enumRef, dexpiId, type Node } from "./xmlnode.ts";
 import { buildRouter, panelFrame, type PageRouter } from "./router.ts";
-import { computeNets, pipeWidth } from "./vectorlayer.ts";
+import { computeNets, drawnLoose, pipeWidth } from "./vectorlayer.ts";
 import type { Net } from "./nets.ts";
 import { buildDiagram, diagramSvg, diagramXml, type DexpiTrace, type TraceElem, type TraceLine } from "./diagram.ts";
 
@@ -236,7 +236,12 @@ function buildOnce(model: DrawingModel, project: string, origin: string, skipBra
   const lineFirstSeg = new Map<string, string>();
   const systems: Node[] = [];
 
-  for (const l of model.lines) {
+  // a component on no run that the page shows: a system of its own, without pipes
+  const loose = new Set((model.loose ?? []).filter((id) => itemById.has(id) && !model.lines.some((l) => l.components.includes(id))));
+  const looseRuns = [...loose].map((id): Line => ({ id: `LOOSE-${id}`, page: itemById.get(id)!.page, line_id: null, size: null, spec: null, service: null, from: { kind: "open", ref: null, after: null }, to: { kind: "open", ref: null, after: null }, components: [id], insulation: null, confidence: 0.5 }));
+  if (loose.size) warnings.push(`${loose.size} valves/components are on no traced run; written unconnected: ${[...loose].map((id) => itemById.get(id)!.tag ?? id).join(", ")}`);
+
+  for (const l of [...model.lines, ...looseRuns]) {
     const sysId = safeId(l.id);
     type Seq = ({ kind: "end"; item: string; node: string; obj?: Node } | { kind: "comp"; id: string; obj: Node } | { kind: "tee"; id: string; obj: Node }) & { tr: TraceElem };
     const seq: Seq[] = [];
@@ -305,7 +310,7 @@ function buildOnce(model: DrawingModel, project: string, origin: string, skipBra
     // DEXPI lets a pipe start only at an inlet connector and end only at an outlet one; a pipe drawn on
     // past a connector (a tie-in) keeps its node as the join
     const connectorSide = (s: Seq) => (s.tr.kind === "opc" ? (s.tr.inlet ? "source" : "target") : null);
-    if (seq.length < 2 && !openFrom && !openTo) {
+    if (seq.length < 2 && !openFrom && !openTo && !looseRuns.includes(l)) {
       warnings.push(`${l.id}: fewer than two connectable points (both ends open, no components) — not written.`);
       unwritten.add(l.id);
       continue;
@@ -387,7 +392,7 @@ function buildOnce(model: DrawingModel, project: string, origin: string, skipBra
     trace.lines.push({ id: l.id, sys: sysId, label: l.line_id ?? l.id, service: l.service, elems: seq.map((s) => s.tr), segments: segTrace });
     systems.push(obj("Plant/Piping.PipingNetworkSystem", sysId, nn([
       str("FluidCode", l.service),
-      str("LineNumber", l.line_id ?? l.id),
+      str("LineNumber", looseRuns.includes(l) ? null : (l.line_id ?? l.id)),
       str("NominalDiameterRepresentation", l.size),
       str("PipingClassCode", l.spec),
       str("InsulationType", l.insulation),
@@ -576,8 +581,9 @@ export function selfCheck(xml: string) {
   return errs;
 }
 
-export function dexpi(ctx: RunContext) {
+export async function dexpi(ctx: RunContext) {
   const model = ctx.bag.model as DrawingModel;
+  model.loose = await drawnLoose(model, model.pages.map((p) => ({ n: p.n, file: ctx.path(p.image) })));
   const { xml, svg, warnings, stats } = buildDexpi(model, ctx.state.project, `0.1 (source: ${model.document})`, pageRouters(ctx, model));
   ctx.writeText(`${ctx.state.project}.dexpi.xml`, xml);
   ctx.writeText(`${ctx.state.project}.dexpi.svg`, svg);

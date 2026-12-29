@@ -62,6 +62,10 @@ export interface Item {
 }
 
 export interface Line {
+  /** the drawn way of its end pipes, where they were followed stroke by stroke (vector layer) */
+  drawn?: PipeRoute[];
+  /** a valve on a short branch, found by its strokes (placeByStrokes) */
+  stub?: boolean;
   id: string;
   page: number;
   line_id: string | null; // printed line number, if any
@@ -183,6 +187,8 @@ export interface DrawingModel {
   pipe_routes?: PipeRoute[];
   /** vector layer: the drawn pipes at open run ends */
   open_pipes?: OpenPipe[];
+  /** valves and components on no run that the page does show: written unconnected (set before writing DEXPI) */
+  loose?: string[];
 }
 
 export interface Answer {

@@ -78,7 +78,7 @@ for (const p of projects) {
     const dupes = dropDuplicateRuns(model);
     if (dupes.length) console.log(`${p}: duplicate drawn pipes removed: ${dupes.join(", ")}`);
     const drawn = computeNets(ctx, model, pages);
-    const fixes = drawn.size ? [...closeOpenEnds(model, drawn), ...placeOrphans(model, drawn), ...joinDrawnPipes(model, drawn), ...linkByNets(model, drawn)] : [];
+    const fixes = drawn.size ? [...closeOpenEnds(model, drawn), ...placeOrphans(ctx, model, pages, drawn), ...joinDrawnPipes(model, drawn), ...linkByNets(model, drawn)] : [];
     if (fixes.length) console.log(`${p}: from the drawn lines: ${fixes.join("; ")}`);
     const nets = computeNets(ctx, model, pages);
     const g = applyGeometry(model, nets);
@@ -92,7 +92,7 @@ for (const p of projects) {
   ctx.bag.score = run.score ?? (fs.existsSync(answerFile) ? JSON.parse(fs.readFileSync(answerFile, "utf8")).confidence : undefined) ?? 0;
   try {
     tabulate(ctx);
-    dexpi(ctx);
+    await dexpi(ctx);
     report(ctx);
     const o = await writeOverlay(ctx, model);
     if (o?.vector) console.log(`${p}: overlay ${overlaySummary(o)}`);

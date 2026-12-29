@@ -2,11 +2,12 @@ import { useCallback, useEffect, useState } from "react";
 import { api, type DexpiDocument } from "./api";
 import { findConnection, routeName, type Connection } from "./connections";
 import ConnectionPage from "./components/ConnectionPage";
+import Database from "./components/Database";
 import Dashboard from "./components/Dashboard";
 import PdfWorkspace from "./components/PdfWorkspace";
 import SuiteHeader from "./components/SuiteHeader";
 
-/** ?p=<project> opens a drawing in PDF → DEXPI, ?app=<app>&dir=<in|out> a route, nothing the dashboard; ?d= is the chosen DEXPI file. */
+/** ?p=<project> opens a drawing in PDF → DEXPI, ?app=<app>&dir=<in|out> a route, ?view=database the DEXPI database, nothing the dashboard; ?d= is the chosen DEXPI file. */
 const readUrl = () => new URLSearchParams(location.search);
 
 export default function App() {
@@ -25,6 +26,7 @@ export default function App() {
   const project = url.get("p");
   const chosen = url.get("d");
   const connection = project ? findConnection("pdf", "in") : findConnection(url.get("app"), url.get("dir"));
+  const database = !connection && url.get("view") === "database";
   const inPdf = connection?.app === "pdf" && connection.direction === "in";
 
   useEffect(() => {
@@ -48,6 +50,8 @@ export default function App() {
     <div className="app">
       <SuiteHeader
         onHome={() => go({ d: chosen ?? project })}
+        onDatabase={() => go({ view: "database" })}
+        page={database ? "database" : connection ? null : "dashboard"}
         actions={
           inPdf && health ? (
             <span className="small muted header-status">
@@ -56,13 +60,13 @@ export default function App() {
           ) : null
         }
       >
-        {connection ? (
+        {connection || database ? (
           <>
             <button className="linklike" onClick={() => go({ d: chosen ?? project })}>
               Dashboard
             </button>
             <span className="muted">/</span>
-            <strong className="ellipsis">{routeName(connection)}</strong>
+            <strong className="ellipsis">{connection ? routeName(connection) : "DEXPI-database"}</strong>
           </>
         ) : (
           <strong>Dashboard</strong>
@@ -73,8 +77,17 @@ export default function App() {
           {error}
         </div>
       )}
-      {!connection ? (
-        <Dashboard documents={documents} chosen={chosen} onChoose={(d) => go({ d }, true)} onOpen={(p) => go({ p })} onConnection={open} />
+      {database ? (
+        <Database
+          tab={url.get("tab") === "parts" ? "parts" : "objects"}
+          chosen={url.get("o")}
+          onTab={(tab) => go({ view: "database", tab: tab === "parts" ? tab : null })}
+          onChoose={(o) => go({ view: "database", o }, true)}
+          onOpen={(p) => go({ p })}
+          onError={setError}
+        />
+      ) : !connection ? (
+        <Dashboard documents={documents} chosen={chosen} onChoose={(d) => go({ d }, true)} onOpen={(p) => go({ p })} onConnection={open} onDatabase={() => go({ view: "database" })} />
       ) : inPdf ? (
         <PdfWorkspace selected={project} onSelect={(p) => go({ p }, true)} onError={setError} />
       ) : (

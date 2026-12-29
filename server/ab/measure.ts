@@ -14,6 +14,8 @@ export interface Measure {
   noPath: number | null;
   /** errors against the DEXPI metamodel and in ids */
   dexpiErrors?: number;
+  /** read items that are not in the DEXPI file */
+  missing?: number;
   error?: string;
 }
 
@@ -29,6 +31,13 @@ const { overlayScore } = await mod("overlay.ts");
 const { judge } = await mod("run.ts");
 // the same check for both sides: the one of the working tree
 const { validateDexpi } = await import(path.join(DATA, "server", "pipeline", "validate.ts"));
+
+/** plain id: a DEXPI id with its escapes undone */
+const plain = (s: string) => s.replace(/_x([0-9A-F]+)_|___|__/g, (m, h) => (h ? String.fromCodePoint(parseInt(h, 16)) : m === "___" ? "." : "-"));
+function missing(model: any, xml: string) {
+  const ids = new Set([...xml.matchAll(/ id="([^"]+)"/g)].map((m) => plain(m[1])));
+  return model.items.filter((i: any) => !ids.has(i.id)).length;
+}
 
 const root = path.join(DATA, "output");
 const res: Record<string, Measure> = {};
@@ -55,6 +64,7 @@ for (const project of fs.readdirSync(root).sort()) {
       routed: m ? +m[1] : null,
       routes: m ? +m[2] : null,
       noPath: m ? +(w.match(/no-path (\d+)/)?.[1] ?? 0) : null,
+      missing: missing(model, xml),
       dexpiErrors: validateDexpi(xml, false).model.length + [...xml.matchAll(/ id="([^"]+)"/g)].filter((x) => !/^[A-Za-z_][A-Za-z_0-9]*$/.test(x[1])).length,
     };
   } catch (e) {

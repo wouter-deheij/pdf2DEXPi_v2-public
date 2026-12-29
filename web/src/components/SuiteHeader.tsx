@@ -25,7 +25,7 @@ const SUN = "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17
 const MOON = "M20.9 13.5A9 9 0 1 1 10.5 3.1a7 7 0 0 0 10.4 10.4";
 
 /** The bar every FTS Suite app has: logo, app menu, what is open, and actions on the right. */
-export default function SuiteHeader({ onHome, children, actions }: { onHome: () => void; children: ReactNode; actions?: ReactNode }) {
+export default function SuiteHeader({ onHome, onDatabase, page, children, actions }: { onHome: () => void; onDatabase: () => void; page: "dashboard" | "database" | null; children: ReactNode; actions?: ReactNode }) {
   const [theme, toggleTheme] = useTheme();
   const menu = useRef<HTMLDetailsElement>(null);
   useEffect(() => {
@@ -55,15 +55,18 @@ export default function SuiteHeader({ onHome, children, actions }: { onHome: () 
         </summary>
         <nav aria-label="FTS Suite">
           <small>FTS ENGINEERING SUITE</small>
-          <button
-            aria-current="page"
-            onClick={() => {
-              if (menu.current) menu.current.open = false;
-              onHome();
-            }}
-          >
-            DEXPI-dashboard
-          </button>
+          {([["dashboard", "DEXPI-dashboard", onHome], ["database", "DEXPI-database", onDatabase]] as const).map(([key, name, open]) => (
+            <button
+              key={key}
+              aria-current={page === key ? "page" : undefined}
+              onClick={() => {
+                if (menu.current) menu.current.open = false;
+                open();
+              }}
+            >
+              {name}
+            </button>
+          ))}
           <hr />
           {APPS.map(([name, href]) => (
             <a key={href} href={SUITE + href}>
